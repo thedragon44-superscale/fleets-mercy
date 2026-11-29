@@ -21,6 +21,27 @@ import vortexUrl from '../assets/vortex.png';
 import wallUrl from '../assets/wall.png';
 import warpUrl from '../assets/warp.png';
 
+// Auto-generated tangent-space normal maps (lazy-loaded only when WebGL2 mode is active)
+import aegisNormalUrl from '../assets/normals/aegis_n.png';
+import assaultNormalUrl from '../assets/normals/assault_n.png';
+import cryoNormalUrl from '../assets/normals/cryo_n.png';
+import flagshipNormalUrl from '../assets/normals/flagship_n.png';
+import gravNormalUrl from '../assets/normals/grav_n.png';
+import ionNormalUrl from '../assets/normals/ion_n.png';
+import lancerNormalUrl from '../assets/normals/lancer_n.png';
+import miningNormalUrl from '../assets/normals/mining_n.png';
+import phantomNormalUrl from '../assets/normals/phantom_n.png';
+import plasmaNormalUrl from '../assets/normals/plasma_n.png';
+import reconNormalUrl from '../assets/normals/recon_n.png';
+import specterNormalUrl from '../assets/normals/specter_n.png';
+import supplyNormalUrl from '../assets/normals/supply_n.png';
+import torpedoNormalUrl from '../assets/normals/torpedo_n.png';
+import turretNormalUrl from '../assets/normals/turret_n.png';
+import viperNormalUrl from '../assets/normals/viper_n.png';
+import vortexNormalUrl from '../assets/normals/vortex_n.png';
+import wallNormalUrl from '../assets/normals/wall_n.png';
+import warpNormalUrl from '../assets/normals/warp_n.png';
+
 export interface SpriteAssetEntry {
   filename: string;
   url: string;
@@ -46,6 +67,28 @@ export const SPRITE_MANIFEST: Record<string, SpriteAssetEntry> = {
   'vortex.png': { filename: 'vortex.png', url: vortexUrl },
   'wall.png': { filename: 'wall.png', url: wallUrl },
   'warp.png': { filename: 'warp.png', url: warpUrl },
+};
+
+export const NORMAL_MANIFEST: Record<string, string> = {
+  'aegis.png': aegisNormalUrl,
+  'assault.png': assaultNormalUrl,
+  'cryo.png': cryoNormalUrl,
+  'flagship.png': flagshipNormalUrl,
+  'grav.png': gravNormalUrl,
+  'ion.png': ionNormalUrl,
+  'lancer.png': lancerNormalUrl,
+  'mining.png': miningNormalUrl,
+  'phantom.png': phantomNormalUrl,
+  'plasma.png': plasmaNormalUrl,
+  'recon.png': reconNormalUrl,
+  'specter.png': specterNormalUrl,
+  'supply.png': supplyNormalUrl,
+  'torpedo.png': torpedoNormalUrl,
+  'turret.png': turretNormalUrl,
+  'viper.png': viperNormalUrl,
+  'vortex.png': vortexNormalUrl,
+  'wall.png': wallNormalUrl,
+  'warp.png': warpNormalUrl,
 };
 
 export const UNIT_ASSET_FILENAMES: Record<string, string> = {
@@ -143,8 +186,10 @@ interface SpriteMipLevel {
 }
 
 const imageByFilename = new Map<string, HTMLImageElement>();
+const normalByFilename = new Map<string, HTMLImageElement>();
 const mipsByFilename = new Map<string, SpriteMipLevel[]>();
 let preloadPromise: Promise<void> | null = null;
+let preloadNormalsPromise: Promise<void> | null = null;
 
 /**
  * Builds a pre-filtered 2x halving mipmap pyramid (full -> /2 -> ... -> 32px) so
@@ -221,6 +266,36 @@ export function getUnitSpriteImage(unitType: string): HTMLImageElement | null {
   const filename = UNIT_ASSET_FILENAMES[unitType];
   if (!filename) return null;
   const img = imageByFilename.get(filename);
+  if (!img || !img.complete || img.naturalWidth === 0) return null;
+  return img;
+}
+
+/**
+ * Lazy-loads all 19 tangent-space normal maps once when WebGL2 lighting is enabled.
+ * Canvas2D mode never triggers these image loads.
+ */
+export function preloadUnitNormalMaps(): Promise<void> {
+  if (preloadNormalsPromise) return preloadNormalsPromise;
+
+  const entries = Object.entries(NORMAL_MANIFEST);
+  preloadNormalsPromise = Promise.all(
+    entries.map(async ([filename, url]) => {
+      try {
+        const img = await loadImageElement(url);
+        normalByFilename.set(filename, img);
+      } catch (err) {
+        console.warn(`[SPRITE REGISTRY] Failed to load normal map for ${filename}:`, err);
+      }
+    })
+  ).then(() => undefined);
+
+  return preloadNormalsPromise;
+}
+
+export function getUnitNormalImage(unitType: string): HTMLImageElement | null {
+  const filename = UNIT_ASSET_FILENAMES[unitType];
+  if (!filename) return null;
+  const img = normalByFilename.get(filename);
   if (!img || !img.complete || img.naturalWidth === 0) return null;
   return img;
 }

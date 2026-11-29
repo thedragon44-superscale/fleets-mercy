@@ -57,27 +57,34 @@ type Unit struct {
 	Angle         float64
 	Shields       QuadrantVitals
 	Hull          QuadrantVitals
+	ShieldBase    float64
+	HullBase      float64
 	Speed         float64
 	TurnRate      float64
 	IsFiring      bool
 	IsDestroyed   bool
 	IsSquadLeader bool
 	SquadID       int32
+	SquadConfigID int
 	AIState       string
+	AIBehavior    string
 	BuddyID       string
 
 	// Combat & Ammo
-	Cooldown        int
-	MaxCooldown     int
-	CurrentAmmo     int
-	MaxAmmo         int
-	DamagePerShot   float64
-	ProjectileSpeed float64
-	ProjectileRange float64
-	OptimalRange    float64
-	ProjType        string
-	CanFire         bool
-	BetMultiplier   uint8
+	Cooldown         int
+	MaxCooldown      int
+	CurrentAmmo      int
+	MaxAmmo          int
+	DamagePerShot    float64
+	ProjectileSpeed  float64
+	ProjectileRange  float64
+	OptimalRange     float64
+	ProjType         string
+	CanFire          bool
+	BetMultiplier    uint8
+	WagerCents       int64
+	LastAttackerID   string
+	LastAttackedTick uint64
 
 	// Cryo Flak payload specs
 	CryoRadius   float64
@@ -89,36 +96,46 @@ type Unit struct {
 	EnvDragScale float64
 	EnvAccel     Vec2
 
-	// House Harvester / Boss fields
-	IsHarvester       bool
-	IsBoss            bool
-	ResourceKey       string
-	ResourceType      SpacePirates.ResourceType
-	TargetClusterID   uint32
-	TargetNodeID      uint32
-	HarvestTicks      int
-	FillDurationTicks int
-	BaseBountyCents   int64
-	MaxCargoCents     int64
+	// House Harvester / Boss / Escort lifecycle fields
+	IsHarvester          bool
+	IsBoss               bool
+	ResourceKey          string
+	ResourceType         SpacePirates.ResourceType
+	TargetClusterID      uint32
+	TargetNodeID         uint32
+	HarvestTicks         int
+	FillDurationTicks    int
+	BaseBountyCents      int64
+	MaxCargoCents        int64
+	CargoValueAccum      float64
+	EscortVIPWasEscaping bool
+	EscortIdleTicks      int
+	EscortUnleashedTicks int
 
-	SweepPhase float64
+	SweepPhase     float64
+	FlankSide      int8
+	FlankHoldTicks int
 }
 
 type Projectile struct {
-	ID            string
-	OwnerID       string
-	SeatIndex     int8
-	IsHouse       bool
-	ProjType      string
-	Pos           Vec2
-	Vel           Vec2
-	Life          int
-	Damage        float64
-	BetMultiplier uint8
-	CryoRadius    float64
-	CryoDuration  int
-	CryoSlow      float64
-	RefractedBy   map[uint32]bool
+	ID             string
+	OwnerID        string
+	ShooterUnitID  string
+	SeatIndex      int8
+	IsHouse        bool
+	ProjType       string
+	Pos            Vec2
+	PrevPos        Vec2
+	JustSpawned    bool
+	Vel            Vec2
+	Life           int
+	Damage         float64
+	ShotValueCents float64 // Authoritative per-round wager value in cents (drives probabilistic RTP kill rolls)
+	BetMultiplier  uint8
+	CryoRadius     float64
+	CryoDuration   int
+	CryoSlow       float64
+	RefractedBy    map[uint32]bool
 }
 
 type PayoutEvent struct {
@@ -144,16 +161,18 @@ type AsteroidNode struct {
 }
 
 type CryoCloud struct {
-	ID             uint32
-	OwnerID        string
-	SeatIndex      int8
-	Pos            Vec2
-	Radius         float64
-	RemainingTicks uint16
-	MaxTicks       uint16
-	SlowFactor     float64
-	DamagePerTick  float64
-	BetMultiplier  uint8
+	ID                   uint32
+	OwnerID              string
+	SeatIndex            int8
+	Pos                  Vec2
+	Radius               float64
+	RemainingTicks       uint16
+	MaxTicks             uint16
+	SlowFactor           float64
+	DamagePerTick        float64
+	RemainingBudgetCents float64
+	BudgetPerActiveTick  float64
+	BetMultiplier        uint8
 }
 
 // SeatSpawnPoints returns the 4 corner spawn coordinates for the active arena dimensions.

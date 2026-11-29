@@ -108,30 +108,25 @@ export const PilotSwitcherModal: React.FC<PilotSwitcherModalProps> = ({
 
   return (
     <div
-      className="ui-interactive absolute top-4 left-[340px] w-[440px] max-h-[calc(100vh-90px)] bg-[#0f1115]/95 border border-cyan-500/40 rounded-xl p-4 z-50 flex flex-col shadow-2xl backdrop-blur-md overflow-hidden font-mono select-none"
+      className="ui-interactive absolute top-4 left-[340px] w-[440px] max-h-[calc(100vh-90px)] bg-[#070c18]/92 border border-cyan-400/35 rounded-xl p-4 z-50 flex flex-col shadow-[0_20px_50px_rgba(0,0,0,0.72)] backdrop-blur-xl overflow-hidden font-mono select-none"
       onMouseDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
     >
-      <div className="flex justify-between items-center border-b border-slate-800 pb-3 mb-3 shrink-0">
-        <div className="flex items-center gap-2.5">
-          <div className="w-7 h-7 rounded-lg bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center text-cyan-400 font-black text-xs">
-            🚀
-          </div>
-          <div>
-            <h2 className="text-xs font-black text-white uppercase tracking-wider">
-              Active Units & Pilot Switcher
-            </h2>
-            <p className="text-[9px] font-bold text-cyan-400 tracking-wider uppercase">
-              Direct Cockpit Telemetry & Control Link
-            </p>
-          </div>
+      <div className="flex justify-between items-center border-b border-white/[0.08] pb-3 mb-3 shrink-0">
+        <div>
+          <h2 className="font-display text-sm font-bold text-white uppercase tracking-[0.1em]">
+            Active Units &amp; Pilot Switcher
+          </h2>
+          <p className="text-[10px] font-mono text-cyan-300/80 tracking-wider uppercase">
+            Direct Cockpit Telemetry &amp; Control Link
+          </p>
         </div>
 
         <button
           onClick={onClose}
-          className="bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 px-3 py-1.5 rounded-lg font-bold text-xs uppercase transition-all"
+          className="bg-white/[0.05] hover:bg-white/[0.12] text-slate-300 hover:text-white border border-white/10 px-3 py-1 rounded-lg font-semibold text-xs uppercase transition-all cursor-pointer"
         >
-          [CLOSE]
+          Close
         </button>
       </div>
 

@@ -69,7 +69,7 @@ func GetLoadoutsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rows, err := db.Conn.Query(
-		"SELECT id, player_id, loadout_index, name, fleet_composition, squad_1, squad_2, squad_3, squad_4 FROM player_loadouts WHERE player_id = $1 ORDER BY loadout_index ASC",
+		"SELECT id, player_id, loadout_index, name, fleet_composition, squad_1, squad_2, squad_3, squad_4, tactical_config FROM player_loadouts WHERE player_id = $1 ORDER BY loadout_index ASC",
 		playerID,
 	)
 	if err != nil {
@@ -81,8 +81,8 @@ func GetLoadoutsHandler(w http.ResponseWriter, r *http.Request) {
 	loadouts := make([]models.PlayerLoadout, 0)
 	for rows.Next() {
 		var l models.PlayerLoadout
-		var comp, s1, s2, s3, s4 []byte
-		if err := rows.Scan(&l.ID, &l.PlayerID, &l.LoadoutIndex, &l.Name, &comp, &s1, &s2, &s3, &s4); err != nil {
+		var comp, s1, s2, s3, s4, tac []byte
+		if err := rows.Scan(&l.ID, &l.PlayerID, &l.LoadoutIndex, &l.Name, &comp, &s1, &s2, &s3, &s4, &tac); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -91,6 +91,11 @@ func GetLoadoutsHandler(w http.ResponseWriter, r *http.Request) {
 		l.Squad2 = s2
 		l.Squad3 = s3
 		l.Squad4 = s4
+		if len(tac) == 0 {
+			l.TacticalConfig = json.RawMessage("{}")
+		} else {
+			l.TacticalConfig = tac
+		}
 		loadouts = append(loadouts, l)
 	}
 
@@ -115,14 +120,19 @@ func SaveLoadoutHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	tacticalCfg := req.TacticalConfig
+	if len(tacticalCfg) == 0 {
+		tacticalCfg = json.RawMessage("{}")
+	}
+
 	query := `
-		INSERT INTO player_loadouts (player_id, loadout_index, name, fleet_composition, squad_1, squad_2, squad_3, squad_4)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		INSERT INTO player_loadouts (player_id, loadout_index, name, fleet_composition, squad_1, squad_2, squad_3, squad_4, tactical_config)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		ON CONFLICT (player_id, loadout_index) 
-		DO UPDATE SET name = $3, fleet_composition = $4, squad_1 = $5, squad_2 = $6, squad_3 = $7, squad_4 = $8;
+		DO UPDATE SET name = $3, fleet_composition = $4, squad_1 = $5, squad_2 = $6, squad_3 = $7, squad_4 = $8, tactical_config = $9;
 	`
 
-	_, err := db.Conn.Exec(query, req.PlayerID, req.LoadoutIndex, req.Name, req.FleetComposition, req.Squad1, req.Squad2, req.Squad3, req.Squad4)
+	_, err := db.Conn.Exec(query, req.PlayerID, req.LoadoutIndex, req.Name, req.FleetComposition, req.Squad1, req.Squad2, req.Squad3, req.Squad4, tacticalCfg)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -153,7 +163,8 @@ func GetTemplatesHandler(w http.ResponseWriter, r *http.Request) {
 			decloak_on_action_flag, stealth_recovery_delay_seconds,
 			resource_harvesting_type, requires_recon_telemetry, requires_anchor_drone, requires_recon_anchor, port_docking_bay_status, 
 			starboard_deployment_bay_status, salvageable_upon_destruction, cryo_gas_radius, cryo_effect_duration, graviton_vortex_duration, 
-			warp_canister_capacity, emergency_warp_evacuation_target
+			warp_canister_capacity, emergency_warp_evacuation_target,
+			weapon_payload_type, payload_config, wreckage_profile
 		FROM unit_templates
 	`)
 	if err != nil {
@@ -164,7 +175,8 @@ func GetTemplatesHandler(w http.ResponseWriter, r *http.Request) {
 
 	templatesMap := make(map[string]map[string]interface{})
 	for rows.Next() {
-		var class, aiState string
+		var class, aiState, weaponPayloadType string
+		var payloadCfgRaw, wreckageProfileRaw []byte
 		var weightClass, visionRange int
 		var sensorRange float64
 		var aggroRange, aggroThreatWeight, retreatMoraleThreshold, squadCohesionLeashRange float64
@@ -203,9 +215,19 @@ func GetTemplatesHandler(w http.ResponseWriter, r *http.Request) {
 			&resourceHarvestingType, &requiresReconTelemetry, &requiresAnchorDrone, &requiresReconAnchor, &portDockingBayStatus,
 			&starboardDeploymentBayStatus, &salvageableUponDestruction, &cryoGasRadius, &cryoEffectDuration, &gravitonVortexDuration,
 			&warpCanisterCapacity, &emergencyWarpEvacuationTarget,
+			&weaponPayloadType, &payloadCfgRaw, &wreckageProfileRaw,
 		); err != nil {
 			log.Printf("⚠️ GetTemplatesHandler row scan failed: %v", err)
 			continue
+		}
+
+		payloadCfgObj := map[string]interface{}{}
+		if len(payloadCfgRaw) > 0 {
+			_ = json.Unmarshal(payloadCfgRaw, &payloadCfgObj)
+		}
+		wreckProfileObj := map[string]interface{}{}
+		if len(wreckageProfileRaw) > 0 {
+			_ = json.Unmarshal(wreckageProfileRaw, &wreckProfileObj)
 		}
 
 		templatesMap[class] = map[string]interface{}{
@@ -279,6 +301,9 @@ func GetTemplatesHandler(w http.ResponseWriter, r *http.Request) {
 			"gravitonVortexDuration":        gravitonVortexDuration,
 			"warpCanisterCapacity":          warpCanisterCapacity,
 			"emergencyWarpEvacuationTarget": emergencyWarpEvacuationTarget,
+			"weaponPayloadType":             weaponPayloadType,
+			"payloadConfig":                 payloadCfgObj,
+			"wreckageProfile":               wreckProfileObj,
 		}
 	}
 
@@ -369,6 +394,34 @@ func SaveTemplateHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Optionally persist Migration 008 hardware payload/wreckage fields only when present in request
+	if payloadTypeVal, hasType := req["weaponPayloadType"].(string); hasType && payloadTypeVal != "" {
+		if !models.ValidWeaponPayloadTypes[payloadTypeVal] {
+			http.Error(w, "Invalid weaponPayloadType", http.StatusBadRequest)
+			return
+		}
+		if _, err := db.Conn.Exec(`UPDATE unit_templates SET weapon_payload_type = $1 WHERE unit_class = $2`, payloadTypeVal, unitType); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+	}
+	if payloadCfgVal, hasCfg := req["payloadConfig"]; hasCfg && payloadCfgVal != nil {
+		if b, mErr := json.Marshal(payloadCfgVal); mErr == nil {
+			if _, err := db.Conn.Exec(`UPDATE unit_templates SET payload_config = $1::jsonb WHERE unit_class = $2`, string(b), unitType); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+		}
+	}
+	if wreckVal, hasWreck := req["wreckageProfile"]; hasWreck && wreckVal != nil {
+		if b, mErr := json.Marshal(wreckVal); mErr == nil {
+			if _, err := db.Conn.Exec(`UPDATE unit_templates SET wreckage_profile = $1::jsonb WHERE unit_class = $2`, string(b), unitType); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+		}
+	}
+
 	// Thread-safe sync of the in-memory template cache
 	if tmpl, exists := db.GetTemplate(unitType); exists {
 		shieldBase := getFloat("shieldBase")
@@ -418,6 +471,9 @@ func SaveTemplateHandler(w http.ResponseWriter, r *http.Request) {
 		tmpl.RequiresReconTelemetry = getBool("requiresReconTelemetry")
 
 		db.SetTemplate(unitType, tmpl)
+	}
+	if err := db.LoadModeConfigs(); err != nil {
+		log.Printf("⚠️ Failed to refresh ModeCache after template save: %v", err)
 	}
 
 	w.Header().Set("Content-Type", "application/json")

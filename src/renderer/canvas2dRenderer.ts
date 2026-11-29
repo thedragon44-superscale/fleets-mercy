@@ -2,6 +2,7 @@
 // High-performance HTML5 2D Canvas implementation of ViewportRenderer.
 // Uses offscreen-cached Environment Objects (with automatic invalidation when async resource
 // color maps arrive), frustum culling, offscreen arena backdrops, and crisp ctx.drawImage PNG sprites.
+import { resolveEffectiveDpr } from '../config/settingsStore';
 import {
   DEFAULT_RESOURCE_COLORS,
   ENV_COMPONENT_KIND,
@@ -28,12 +29,18 @@ import {
 import type {
   RenderBackdrop,
   RenderBeacon,
+  RenderBeam,
   RenderCryoCloud,
   RenderFloatingText,
   RenderGhostSprite,
   RenderLegacyRock,
   RenderProjectile,
+  RenderRadarBlip,
+  RenderResourceNode,
   RenderUnit,
+  RenderVortexMine,
+  RenderWormhole,
+  RenderWreckField,
   ViewportFrameState,
   ViewportRenderer,
   ViewportRendererInitOptions,
@@ -41,7 +48,7 @@ import type {
 
 const MAX_ENV_CACHE_CANVAS_DIM = 1536;
 
-interface CachedEnvSprite {
+export interface CachedEnvSprite {
   canvas: HTMLCanvasElement;
   halfWorldSize: number;
   blueprintId: number;
@@ -59,7 +66,7 @@ interface CachedArenaBackdrop {
   fillColor: string;
 }
 
-function serializeColorMap(map: Record<number, string>): string {
+export function serializeColorMap(map: Record<number, string>): string {
   const keys = Object.keys(map).sort();
   let out = '';
   for (let i = 0; i < keys.length; i++) {
@@ -84,7 +91,7 @@ function computeEnvLocalExtent(obj: RenderableEnvObject): number {
  * Bakes one EnvObject's static geometry ONCE in local unrotated object space onto an
  * offscreen canvas (all gradients, rock polygons, and node glows baked once — zero 60Hz shadowBlur).
  */
-function bakeEnvObjectOffscreen(
+export function bakeEnvObjectOffscreen(
   obj: RenderableEnvObject,
   colorByResourceEnum: Record<number, string>,
   colorSig: string,
@@ -345,7 +352,7 @@ export class Canvas2DRenderer implements ViewportRenderer {
   public resize(width: number, height: number, dpr?: number): void {
     const nextW = Math.max(1, Math.floor(width));
     const nextH = Math.max(1, Math.floor(height));
-    const nextDpr = Math.min(Math.max(1, dpr ?? window.devicePixelRatio ?? 1), 2);
+    const nextDpr = resolveEffectiveDpr(dpr);
 
     this.viewWidth = nextW;
     this.viewHeight = nextH;
@@ -422,28 +429,30 @@ export class Canvas2DRenderer implements ViewportRenderer {
     const h = this.viewHeight;
     const dpr = this.dpr;
 
-    // 1. Clear full viewport in screen space with high-quality filtering enabled
+    // 1. Clear full viewport in screen space (use fast 'low' smoothing for soft nebula wash)
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
+    ctx.imageSmoothingQuality = 'low';
     ctx.fillStyle = frame.backgroundColor || this.defaultBackground;
     ctx.fillRect(0, 0, w, h);
 
-    // 1b. Multi-layer deep-space parallax starfield & subtle cosmic nebula wash behind tactical grids
-    if (frame.backdrop?.kind === 'grid' && camera.mode === 'camera') {
-      this.spaceBackdrop.draw(ctx, w, h, camera.x, camera.y, frame.now);
-    }
-
-    // 2. Apply camera transform
+    // 1b. Compute camera transform & draw multi-layer deep-space parallax starfield + cosmic nebula wash behind tactical grids
     const { scale, offsetX, offsetY } = computeCameraTransform(camera, w, h);
     const bounds = computeVisibleWorldBounds(camera, w, h, 240);
     const pixelScale = scale * dpr;
+    const camX = (w * 0.5 - offsetX) / scale;
+    const camY = (h * 0.5 - offsetY) / scale;
 
-    // Advance zero-GC pooled combat VFX & particle simulation
-    this.vfxEngine.update(frame.units, frame.now);
+    if (frame.backdrop?.kind === 'grid') {
+      this.spaceBackdrop.draw(ctx, w, h, camX, camY, frame.now);
+    }
+
+    // 2. Advance zero-GC pooled combat VFX, RCS puffs, shield arcs & camera shake
+    this.vfxEngine.update(frame.units, frame.now, camX, camY, frame.worldWidth, frame.worldHeight);
+    const shake = this.vfxEngine.getCameraShake();
 
     ctx.save();
-    ctx.translate(offsetX, offsetY);
+    ctx.translate(offsetX + shake.x, offsetY + shake.y);
     ctx.scale(scale, scale);
 
     // 3. Backdrop (cached offscreen arena or culled sector grid)
@@ -455,6 +464,9 @@ export class Canvas2DRenderer implements ViewportRenderer {
     if (frame.beacons && frame.beacons.length > 0) {
       this.drawBeacons(ctx, frame.beacons);
     }
+
+    // Enable high-quality filtering strictly for crisp EnvObjects & mipmapped ship hulls
+    ctx.imageSmoothingQuality = 'high';
 
     // 5. Soft EnvObjects (Nebulas, Gas Giants, Singularity Rifts)
     this.drawCachedEnvPass(ctx, true, bounds);
@@ -475,10 +487,30 @@ export class Canvas2DRenderer implements ViewportRenderer {
       this.drawLegacyRocks(ctx, frame.legacyRocks, bounds);
     }
 
+    // 9b. Discovered Resource Nodes, Wreckage Fields, Vortex Mines & Wormholes
+    if (frame.resourceNodes && frame.resourceNodes.length > 0) {
+      this.drawResourceNodes(ctx, frame.resourceNodes, bounds, scale);
+    }
+    if (frame.wrecks && frame.wrecks.length > 0) {
+      this.drawWrecks(ctx, frame.wrecks, frame.now, bounds, scale);
+    }
+    if (frame.vortexMines && frame.vortexMines.length > 0) {
+      this.drawVortexMines(ctx, frame.vortexMines, frame.now, bounds, scale);
+    }
+    if (frame.wormholes && frame.wormholes.length > 0) {
+      this.drawWormholes(ctx, frame.wormholes, frame.now, bounds, scale);
+    }
+
     // 10. Units (back overlays -> additive plumes -> mipmapped PNG sprites -> front overlays & labels)
     this.drawUnits(ctx, frame.units, frame.now, bounds, scale, pixelScale);
 
-    // 11. Additive glowing projectiles
+    // Switch back to fast 'low' smoothing for soft additive projectile glows & particles (~3x faster in Cairo/Skia)
+    ctx.imageSmoothingQuality = 'low';
+
+    // 11. Additive glowing beams & projectiles
+    if (frame.beams && frame.beams.length > 0) {
+      this.drawBeams(ctx, frame.beams, bounds);
+    }
     if (frame.projectiles.length > 0) {
       this.drawProjectiles(ctx, frame.projectiles, bounds);
     }
@@ -486,8 +518,14 @@ export class Canvas2DRenderer implements ViewportRenderer {
     // 11b. Additive combat VFX (explosions, shockwaves, shield sparks, engine motes)
     this.vfxEngine.render(ctx, bounds);
 
+    // 11c. Fog-of-War Radar-Pinged Enemy Blips
+    if (frame.radarBlips && frame.radarBlips.length > 0) {
+      this.drawRadarBlips(ctx, frame.radarBlips, frame.now, bounds, scale);
+    }
+
     // 12. Sandbox Click-to-Spawn ghost sprite
     if (frame.ghostSprite) {
+      ctx.imageSmoothingQuality = 'high';
       this.drawGhostSprite(ctx, frame.ghostSprite, pixelScale);
     }
 
@@ -926,11 +964,12 @@ export class Canvas2DRenderer implements ViewportRenderer {
       }
 
       // 6. Universal additive velocity-reactive engine plumes (behind sprite)
-      const spd = Math.hypot(u.vx ?? 0, u.vy ?? 0);
+      const rawSpd = Math.hypot(u.vx ?? 0, u.vy ?? 0);
+      const spd = rawSpd * (u.thrustScale ?? 1);
       if (u.thrustFlames || spd > 0.65) {
         const cos = Math.cos(u.angle);
         const sin = Math.sin(u.angle);
-        const fwdDot = spd > 0.01 ? ((u.vx ?? 0) * cos + (u.vy ?? 0) * sin) / spd : 1;
+        const fwdDot = rawSpd > 0.01 ? ((u.vx ?? 0) * cos + (u.vy ?? 0) * sin) / rawSpd : 1;
         const speedNorm = Math.min(1.0, spd / 9.0);
         const thrustIntensity = u.thrustFlames
           ? Math.max(0.75, speedNorm)
@@ -938,7 +977,7 @@ export class Canvas2DRenderer implements ViewportRenderer {
 
         if (thrustIntensity > 0.08) {
           const flicker = 0.88 + 0.18 * Math.sin(now * 0.045 + i * 2.3);
-          const plumeColor: GlowColor = u.faction === 'enemy' ? 'rose' : 'cyan';
+          const plumeColor: GlowColor = u.plumeColor ?? (u.faction === 'enemy' ? 'rose' : 'cyan');
           const plumeImg = getPlumeSprite(plumeColor);
           const plumeLen = u.size * (0.42 + 0.58 * thrustIntensity) * flicker;
           const plumeThick = u.size * (0.24 + 0.14 * thrustIntensity);
@@ -1040,6 +1079,26 @@ export class Canvas2DRenderer implements ViewportRenderer {
         this.drawShieldArcs(ctx, u.x, u.y, u.angle, u.shieldArcs);
       }
 
+      if (u.umbrellaArc) {
+        const halfArc = ((u.umbrellaArc.arcDeg * Math.PI) / 180) * 0.5;
+        ctx.save();
+        ctx.lineCap = 'round';
+        ctx.strokeStyle = u.umbrellaArc.color;
+        ctx.globalAlpha = 0.88;
+        ctx.lineWidth = 8 * zoomStrokeMult;
+        ctx.beginPath();
+        ctx.arc(u.x, u.y, u.umbrellaArc.radius, u.angle - halfArc, u.angle + halfArc);
+        ctx.stroke();
+
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
+        ctx.globalAlpha = 1;
+        ctx.lineWidth = 2.5 * zoomStrokeMult;
+        ctx.beginPath();
+        ctx.arc(u.x, u.y, u.umbrellaArc.radius, u.angle - halfArc, u.angle + halfArc);
+        ctx.stroke();
+        ctx.restore();
+      }
+
       if (u.velocityVector) {
         const { vx, vy, scale: vScale, color } = u.velocityVector;
         ctx.strokeStyle = color;
@@ -1068,13 +1127,12 @@ export class Canvas2DRenderer implements ViewportRenderer {
         ctx.save();
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.lineJoin = 'round';
-        ctx.strokeStyle = 'rgba(2, 6, 23, 0.88)';
-        ctx.lineWidth = 2.6;
         for (let l = 0; l < u.labels.length; l++) {
           const lbl = u.labels[l];
           ctx.font = `${lbl.bold === false ? '500' : '700'} ${lbl.fontSize}px monospace`;
-          ctx.strokeText(lbl.text, u.x, u.y + lbl.yOffset);
+          // Fast 1px dark drop-offset fillText (~4x faster than strokeText on Linux Cairo/Skia)
+          ctx.fillStyle = 'rgba(2, 6, 23, 0.85)';
+          ctx.fillText(lbl.text, u.x + 1, u.y + lbl.yOffset + 1);
           ctx.fillStyle = lbl.color;
           ctx.fillText(lbl.text, u.x, u.y + lbl.yOffset);
         }
@@ -1249,6 +1307,324 @@ export class Canvas2DRenderer implements ViewportRenderer {
     ctx.beginPath();
     ctx.arc(ghost.x, ghost.y, ghost.size * 0.65, 0, Math.PI * 2);
     ctx.stroke();
+    ctx.restore();
+  }
+
+  private drawResourceNodes(
+    ctx: CanvasRenderingContext2D,
+    nodes: readonly RenderResourceNode[],
+    bounds: WorldBounds,
+    cameraScale: number
+  ): void {
+    const zoomStrokeMult = 1 / Math.sqrt(Math.max(0.25, cameraScale));
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = '700 13px monospace';
+
+    for (let i = 0; i < nodes.length; i++) {
+      const rn = nodes[i];
+      if (
+        rn.x + rn.radius + 32 < bounds.minX ||
+        rn.x - rn.radius - 32 > bounds.maxX ||
+        rn.y + rn.radius + 32 < bounds.minY ||
+        rn.y - rn.radius - 32 > bounds.maxY
+      ) {
+        continue;
+      }
+
+      ctx.beginPath();
+      ctx.arc(rn.x, rn.y, rn.radius, 0, Math.PI * 2);
+      ctx.fillStyle = rn.depleted ? 'rgba(71, 85, 105, 0.14)' : `${rn.color}20`;
+      ctx.fill();
+      ctx.strokeStyle = rn.depleted ? 'rgba(100, 116, 139, 0.55)' : rn.color;
+      ctx.lineWidth = 2 * zoomStrokeMult;
+      ctx.stroke();
+
+      ctx.fillStyle = 'rgba(2, 6, 23, 0.85)';
+      ctx.fillText(rn.label, rn.x + 1, rn.y + 1);
+      ctx.fillStyle = rn.depleted ? '#64748b' : rn.color;
+      ctx.fillText(rn.label, rn.x, rn.y);
+    }
+
+    ctx.restore();
+  }
+
+  private drawWrecks(
+    ctx: CanvasRenderingContext2D,
+    wrecks: readonly RenderWreckField[],
+    now: number,
+    bounds: WorldBounds,
+    cameraScale: number
+  ): void {
+    const zoomStrokeMult = 1 / Math.sqrt(Math.max(0.25, cameraScale));
+    const pulse = 0.78 + 0.22 * Math.sin(now * 0.007);
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = '700 10px monospace';
+
+    for (let i = 0; i < wrecks.length; i++) {
+      const wf = wrecks[i];
+      if (
+        wf.x + 32 < bounds.minX ||
+        wf.x - 32 > bounds.maxX ||
+        wf.y + 32 < bounds.minY ||
+        wf.y - 32 > bounds.maxY
+      ) {
+        continue;
+      }
+
+      ctx.save();
+      ctx.translate(wf.x, wf.y);
+      ctx.fillStyle = wf.hasAmmo
+        ? `rgba(250, 204, 21, ${(0.22 * pulse).toFixed(3)})`
+        : 'rgba(100, 116, 139, 0.2)';
+      ctx.strokeStyle = wf.hasAmmo ? '#facc15' : '#64748b';
+      ctx.lineWidth = 1.8 * zoomStrokeMult;
+      ctx.fillRect(-13, -13, 26, 26);
+      ctx.strokeRect(-13, -13, 26, 26);
+
+      ctx.fillStyle = 'rgba(2, 6, 23, 0.85)';
+      ctx.fillText(wf.label, 1, 1);
+      ctx.fillStyle = wf.hasAmmo ? '#fde047' : '#94a3b8';
+      ctx.fillText(wf.label, 0, 0);
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
+  private drawVortexMines(
+    ctx: CanvasRenderingContext2D,
+    mines: readonly RenderVortexMine[],
+    now: number,
+    bounds: WorldBounds,
+    cameraScale: number
+  ): void {
+    const zoomStrokeMult = 1 / Math.sqrt(Math.max(0.25, cameraScale));
+    const glow = getGlowSprite('violet');
+
+    for (let i = 0; i < mines.length; i++) {
+      const vm = mines[i];
+      const rad = vm.triggered ? vm.radius : 18;
+      if (
+        vm.x + rad + 24 < bounds.minX ||
+        vm.x - rad - 24 > bounds.maxX ||
+        vm.y + rad + 24 < bounds.minY ||
+        vm.y - rad - 24 > bounds.maxY
+      ) {
+        continue;
+      }
+
+      const color = vm.color || '#c084fc';
+      ctx.save();
+      if (vm.triggered) {
+        const pulse = 0.92 + 0.08 * Math.sin(now * 0.012 + i);
+        const r = rad * pulse;
+        ctx.fillStyle = 'rgba(168, 85, 247, 0.16)';
+        ctx.beginPath();
+        ctx.arc(vm.x, vm.y, r, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2.2 * zoomStrokeMult;
+        ctx.setLineDash([10 * zoomStrokeMult, 8 * zoomStrokeMult]);
+        ctx.beginPath();
+        ctx.arc(vm.x, vm.y, r, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.globalCompositeOperation = 'lighter';
+        const gSize = r * 0.9;
+        ctx.drawImage(glow, vm.x - gSize * 0.5, vm.y - gSize * 0.5, gSize, gSize);
+      } else {
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.drawImage(glow, vm.x - 22, vm.y - 22, 44, 44);
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.fillStyle = 'rgba(192, 132, 252, 0.48)';
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.8 * zoomStrokeMult;
+        ctx.beginPath();
+        ctx.arc(vm.x, vm.y, 12, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+
+  private drawWormholes(
+    ctx: CanvasRenderingContext2D,
+    wormholes: readonly RenderWormhole[],
+    now: number,
+    bounds: WorldBounds,
+    cameraScale: number
+  ): void {
+    const zoomStrokeMult = 1 / Math.sqrt(Math.max(0.25, cameraScale));
+    for (let i = 0; i < wormholes.length; i++) {
+      const wh = wormholes[i];
+      const pad = wh.radius + 40;
+      const minX = Math.min(wh.ox, wh.ex) - pad;
+      const maxX = Math.max(wh.ox, wh.ex) + pad;
+      const minY = Math.min(wh.oy, wh.ey) - pad;
+      const maxY = Math.max(wh.oy, wh.ey) + pad;
+      if (maxX < bounds.minX || minX > bounds.maxX || maxY < bounds.minY || minY > bounds.maxY) {
+        continue;
+      }
+
+      const glowColor: GlowColor = wh.isTow ? 'amber' : 'cyan';
+      const glow = getGlowSprite(glowColor);
+      const portalR = Math.max(18, wh.radius * 0.48);
+      const spin = now * 0.0025;
+
+      ctx.save();
+      ctx.strokeStyle = wh.isTow ? 'rgba(251, 191, 36, 0.5)' : 'rgba(56, 189, 248, 0.45)';
+      ctx.lineWidth = 2.8 * zoomStrokeMult;
+      ctx.setLineDash([14 * zoomStrokeMult, 10 * zoomStrokeMult]);
+      ctx.beginPath();
+      ctx.moveTo(wh.ox, wh.oy);
+      ctx.lineTo(wh.ex, wh.ey);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      for (const [px, py] of [
+        [wh.ox, wh.oy],
+        [wh.ex, wh.ey],
+      ]) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        const gSize = portalR * 2.8;
+        ctx.drawImage(glow, px - gSize * 0.5, py - gSize * 0.5, gSize, gSize);
+        ctx.restore();
+
+        ctx.fillStyle = '#020617';
+        ctx.strokeStyle = wh.color;
+        ctx.lineWidth = 3 * zoomStrokeMult;
+        ctx.beginPath();
+        ctx.arc(px, py, portalR, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+        ctx.lineWidth = 1.6 * zoomStrokeMult;
+        ctx.beginPath();
+        ctx.arc(px, py, portalR * 0.65, spin, spin + Math.PI * 1.25);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+
+  private drawBeams(
+    ctx: CanvasRenderingContext2D,
+    beams: readonly RenderBeam[],
+    bounds: WorldBounds
+  ): void {
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.lineCap = 'round';
+
+    for (let i = 0; i < beams.length; i++) {
+      const bm = beams[i];
+      const pad = bm.width + 64;
+      const minX = Math.min(bm.ox, bm.ex) - pad;
+      const maxX = Math.max(bm.ox, bm.ex) + pad;
+      const minY = Math.min(bm.oy, bm.ey) - pad;
+      const maxY = Math.max(bm.oy, bm.ey) + pad;
+      if (maxX < bounds.minX || minX > bounds.maxX || maxY < bounds.minY || minY > bounds.maxY) {
+        continue;
+      }
+
+      const glow = getGlowSprite(resolveGlowColor(bm.color));
+      const endHalo = Math.max(36, bm.width * 3.0);
+
+      // Outer atmospheric bloom stroke
+      ctx.globalAlpha = 0.34;
+      ctx.strokeStyle = bm.color;
+      ctx.lineWidth = bm.width * 2.1;
+      ctx.beginPath();
+      ctx.moveTo(bm.ox, bm.oy);
+      ctx.lineTo(bm.ex, bm.ey);
+      ctx.stroke();
+
+      // Primary beam body
+      ctx.globalAlpha = 0.88;
+      ctx.strokeStyle = bm.color;
+      ctx.lineWidth = bm.width;
+      ctx.beginPath();
+      ctx.moveTo(bm.ox, bm.oy);
+      ctx.lineTo(bm.ex, bm.ey);
+      ctx.stroke();
+
+      // White-hot core
+      ctx.globalAlpha = 0.96;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = Math.max(2.2, bm.width * 0.36);
+      ctx.beginPath();
+      ctx.moveTo(bm.ox, bm.oy);
+      ctx.lineTo(bm.ex, bm.ey);
+      ctx.stroke();
+
+      // Origin & impact flare sprites
+      ctx.globalAlpha = 0.9;
+      ctx.drawImage(glow, bm.ox - endHalo * 0.5, bm.oy - endHalo * 0.5, endHalo, endHalo);
+      ctx.drawImage(glow, bm.ex - endHalo * 0.5, bm.ey - endHalo * 0.5, endHalo, endHalo);
+    }
+
+    ctx.restore();
+  }
+
+  private drawRadarBlips(
+    ctx: CanvasRenderingContext2D,
+    blips: readonly RenderRadarBlip[],
+    now: number,
+    bounds: WorldBounds,
+    cameraScale: number
+  ): void {
+    const zoomStrokeMult = 1 / Math.sqrt(Math.max(0.25, cameraScale));
+    const pulseFrac = (now * 0.0012) % 1;
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = '700 12px monospace';
+
+    for (let i = 0; i < blips.length; i++) {
+      const b = blips[i];
+      if (
+        b.x + 48 < bounds.minX ||
+        b.x - 48 > bounds.maxX ||
+        b.y + 48 < bounds.minY ||
+        b.y - 48 > bounds.maxY
+      ) {
+        continue;
+      }
+      const color = b.color || '#f59e0b';
+
+      // Subtle expanding sonar ping ring
+      ctx.strokeStyle = color;
+      ctx.globalAlpha = (1 - pulseFrac) * 0.45;
+      ctx.lineWidth = 1.6 * zoomStrokeMult;
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, 16 + pulseFrac * 24, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.globalAlpha = 1;
+      ctx.save();
+      ctx.translate(b.x, b.y);
+      ctx.rotate(Math.PI / 4);
+      ctx.fillStyle = 'rgba(245, 158, 11, 0.22)';
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2 * zoomStrokeMult;
+      ctx.fillRect(-14, -14, 28, 28);
+      ctx.strokeRect(-14, -14, 28, 28);
+      ctx.restore();
+
+      ctx.fillStyle = 'rgba(2, 6, 23, 0.85)';
+      ctx.fillText(b.label, b.x + 1, b.y + 1);
+      ctx.fillStyle = '#fde68a';
+      ctx.fillText(b.label, b.x, b.y);
+    }
+
     ctx.restore();
   }
 

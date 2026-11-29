@@ -10,6 +10,7 @@ import { GlowColor, getGlowSprite } from './vfxSprites';
 
 const MAX_PARTICLES = 1200;
 const MAX_RINGS = 64;
+const MAX_SHIELD_ARCS = 48;
 
 const COLOR_LIST: readonly GlowColor[] = [
   'cyan',
@@ -65,8 +66,37 @@ interface TrackedUnit {
   faction: 'player' | 'enemy' | 'neutral';
   shieldRatio: number;
   lastMuzzleMs: number;
+  lastRcsMs: number;
   lastSeenFrame: number;
 }
+
+export interface VfxLightSample {
+  x: number;
+  y: number;
+  radius: number;
+  r: number;
+  g: number;
+  b: number;
+}
+
+export interface VfxDistortionSample {
+  x: number;
+  y: number;
+  radius: number;
+  strength: number;
+  progress: number;
+}
+
+const LIGHT_RGB: readonly [number, number, number][] = [
+  [0.2, 0.88, 1.0],  // cyan
+  [0.35, 0.65, 1.0], // blue
+  [1.0, 0.68, 0.22], // amber
+  [1.0, 0.3, 0.48],  // rose
+  [0.72, 0.42, 1.0], // violet
+  [0.55, 0.86, 1.0], // ice
+  [0.25, 0.92, 0.62],// emerald
+  [1.0, 0.98, 0.94], // white
+];
 
 export class VfxEngine {
   // Flat typed-array particle pool (zero GC allocations during 60Hz combat)
@@ -95,6 +125,28 @@ export class VfxEngine {
   private rColor = new Uint8Array(MAX_RINGS);
   private rCursor = 0;
 
+  // Flat typed-array directional shield impact arc pool
+  private sActive = new Uint8Array(MAX_SHIELD_ARCS);
+  private sX = new Float32Array(MAX_SHIELD_ARCS);
+  private sY = new Float32Array(MAX_SHIELD_ARCS);
+  private sVx = new Float32Array(MAX_SHIELD_ARCS);
+  private sVy = new Float32Array(MAX_SHIELD_ARCS);
+  private sRadius = new Float32Array(MAX_SHIELD_ARCS);
+  private sAngle = new Float32Array(MAX_SHIELD_ARCS);
+  private sSpread = new Float32Array(MAX_SHIELD_ARCS);
+  private sLife = new Float32Array(MAX_SHIELD_ARCS);
+  private sMaxLife = new Float32Array(MAX_SHIELD_ARCS);
+  private sCursor = 0;
+
+  // Proximity-weighted damped camera micro-shake state
+  private shakeTrauma = 0;
+  private shakeX = 0;
+  private shakeY = 0;
+  private camX = 0;
+  private camY = 0;
+  private hasCamPos = false;
+  private shakeFalloffDist = 1450;
+
   private trackedUnits = new Map<string, TrackedUnit>();
   private vanishedScratch: TrackedUnit[] = [];
   private frameSeq = 0;
@@ -104,6 +156,11 @@ export class VfxEngine {
   public reset(): void {
     this.pActive.fill(0);
     this.rActive.fill(0);
+    this.sActive.fill(0);
+    this.shakeTrauma = 0;
+    this.shakeX = 0;
+    this.shakeY = 0;
+    this.hasCamPos = false;
     this.trackedUnits.clear();
     this.vanishedScratch.length = 0;
     this.frameSeq = 0;
@@ -166,6 +223,16 @@ export class VfxEngine {
     const primaryColor: GlowColor = unit.faction === 'player' ? 'cyan' : 'amber';
     const accentColor: GlowColor = unit.faction === 'player' ? 'ice' : 'rose';
 
+    // Proximity-weighted camera micro-shake impulse (heavier hulls hit harder; distant pops = 0)
+    if (this.hasCamPos) {
+      const dist = Math.hypot(unit.x - this.camX, unit.y - this.camY);
+      const prox = Math.max(0, 1 - dist / this.shakeFalloffDist);
+      if (prox > 0.01) {
+        const massImpulse = Math.min(0.85, 0.24 * scale * scale);
+        this.shakeTrauma = Math.min(1.0, this.shakeTrauma + massImpulse * prox * prox);
+      }
+    }
+
     // Expanding outer shockwave + hot white inner flash ring
     this.spawnRing(unit.x, unit.y, unit.size * 0.2, unit.size * 2.1, 0.52, 3.2 * scale, primaryColor);
     this.spawnRing(unit.x, unit.y, unit.size * 0.1, unit.size * 1.25, 0.28, 4.5 * scale, 'white');
@@ -213,13 +280,40 @@ export class VfxEngine {
     }
   }
 
+  private spawnShieldArc(
+    x: number,
+    y: number,
+    vx: number,
+    vy: number,
+    radius: number,
+    angle: number,
+    spread: number
+  ): void {
+    const idx = this.sCursor;
+    this.sCursor = (idx + 1) % MAX_SHIELD_ARCS;
+    this.sActive[idx] = 1;
+    this.sX[idx] = x;
+    this.sY[idx] = y;
+    this.sVx[idx] = vx * 60;
+    this.sVy[idx] = vy * 60;
+    this.sRadius[idx] = radius;
+    this.sAngle[idx] = angle;
+    this.sSpread[idx] = spread;
+    this.sLife[idx] = 0.28;
+    this.sMaxLife[idx] = 0.28;
+  }
+
   private spawnShieldImpact(u: RenderUnit, density: number): void {
     const r = Math.max(20, u.size * 0.56);
-    this.spawnRing(u.x, u.y, r * 0.85, r * 1.28, 0.24, 2.4, 'cyan');
+    this.spawnRing(u.x, u.y, r * 0.85, r * 1.24, 0.22, 2.2, 'cyan');
+
+    // Directional glowing segmented shield impact arc along hull perimeter
+    const impactAngle = u.angle + (Math.random() - 0.5) * Math.PI * 1.2;
+    this.spawnShieldArc(u.x, u.y, u.vx ?? 0, u.vy ?? 0, r * 1.02, impactAngle, 0.95);
 
     const count = Math.max(3, Math.round(6 * density));
     for (let i = 0; i < count; i++) {
-      const ang = Math.random() * Math.PI * 2;
+      const ang = impactAngle + (Math.random() - 0.5) * 1.4;
       const spd = 45 + Math.random() * 90;
       this.spawnParticle(
         u.x + Math.cos(ang) * r,
@@ -235,13 +329,36 @@ export class VfxEngine {
     }
   }
 
+  private spawnRcsPuff(u: RenderUnit, ax: number, ay: number): void {
+    // Emit crisp blue-white RCS maneuvering jet opposite the sudden acceleration vector
+    const jx = -ax;
+    const jy = -ay;
+    const offset = u.size * 0.36;
+    const px = u.x + jx * offset;
+    const py = u.y + jy * offset;
+    const jetSpd = 65 + Math.random() * 45;
+    const spread = (Math.random() - 0.5) * 22;
+
+    this.spawnParticle(
+      px,
+      py,
+      jx * jetSpd - jy * spread,
+      jy * jetSpd + jx * spread,
+      0.11 + Math.random() * 0.06,
+      Math.max(6.5, u.size * 0.16),
+      0.88,
+      'ice',
+      0
+    );
+  }
+
   private spawnMuzzleFlash(u: RenderUnit, density: number): void {
     const cos = Math.cos(u.angle);
     const sin = Math.sin(u.angle);
     const noseDist = u.size * 0.46;
     const mx = u.x + cos * noseDist;
     const my = u.y + sin * noseDist;
-    const color: GlowColor = u.faction === 'enemy' ? 'rose' : 'cyan';
+    const color: GlowColor = u.plumeColor ?? (u.faction === 'enemy' ? 'rose' : 'cyan');
 
     this.spawnParticle(mx, my, cos * 30, sin * 30, 0.09, Math.max(14, u.size * 0.34), 0.85, color, 0);
     if (density >= 0.5) {
@@ -262,7 +379,7 @@ export class VfxEngine {
     const ey = u.y - sin * aftDist + cos * sideOffset;
     const exhaustSpeed = 24 + speed * 8;
     const spread = (Math.random() - 0.5) * 26;
-    const color: GlowColor = u.faction === 'enemy' ? 'rose' : 'cyan';
+    const color: GlowColor = u.plumeColor ?? (u.faction === 'enemy' ? 'rose' : 'cyan');
 
     this.spawnParticle(
       ex,
@@ -277,7 +394,21 @@ export class VfxEngine {
     );
   }
 
-  public update(units: readonly RenderUnit[], now: number): void {
+  public update(
+    units: readonly RenderUnit[],
+    now: number,
+    camX?: number,
+    camY?: number,
+    worldWidth?: number,
+    worldHeight?: number
+  ): void {
+    if (camX !== undefined && camY !== undefined) {
+      this.camX = camX;
+      this.camY = camY;
+      this.hasCamPos = true;
+    }
+    this.shakeFalloffDist = worldWidth && worldWidth > 0 ? Math.max(1450, worldWidth * 0.85) : 1450;
+
     const density = Math.max(0, Math.min(2, useSettingsStore.getState().particleDensityMultiplier ?? 1));
     const dt = this.lastNow > 0 ? Math.min(Math.max((now - this.lastNow) / 1000, 0), 0.05) : 1 / 60;
     this.lastNow = now;
@@ -291,6 +422,7 @@ export class VfxEngine {
       const u = units[i];
       const vx = u.vx ?? 0;
       const vy = u.vy ?? 0;
+      const thrustScale = u.thrustScale ?? 1;
       const faction = u.faction ?? 'neutral';
       const shieldRatio = u.shieldRatio ?? -1;
 
@@ -316,6 +448,37 @@ export class VfxEngine {
           this.spawnMuzzleFlash(u, density);
         }
 
+        // RCS counter-thrust puffs during sharp reversals/cuts OR sustained lateral/reverse 6-DOF thrust
+        if (density > 0 && now - prev.lastRcsMs >= 65) {
+          const dvx = vx - prev.vx;
+          const dvy = vy - prev.vy;
+          const effDv = Math.hypot(dvx, dvy) * thrustScale;
+          const cosA = Math.cos(u.angle);
+          const sinA = Math.sin(u.angle);
+
+          if (effDv > 0.72) {
+            const invDv = 1 / Math.hypot(dvx, dvy);
+            const ax = dvx * invDv;
+            const ay = dvy * invDv;
+            const fwdAlign = ax * cosA + ay * sinA;
+            if (fwdAlign < 0.55) {
+              prev.lastRcsMs = now;
+              this.spawnRcsPuff(u, ax, ay);
+            }
+          } else if (thrustScale > 1.05) {
+            const rawSpd = Math.hypot(vx, vy);
+            if (rawSpd * thrustScale > 2.2) {
+              const vxDir = vx / rawSpd;
+              const vyDir = vy / rawSpd;
+              const velAlign = vxDir * cosA + vyDir * sinA;
+              if (velAlign < 0.35 && now - prev.lastRcsMs >= 115) {
+                prev.lastRcsMs = now;
+                this.spawnRcsPuff(u, vxDir, vyDir);
+              }
+            }
+          }
+        }
+
         prev.x = u.x;
         prev.y = u.y;
         prev.vx = vx;
@@ -336,16 +499,23 @@ export class VfxEngine {
           faction,
           shieldRatio,
           lastMuzzleMs: 0,
+          lastRcsMs: 0,
           lastSeenFrame: this.frameSeq,
         });
       }
     }
 
-    // 2. Detect destroyed units (with bulk reset/clear guard so match resets don't explode)
+    // 2. Detect destroyed units (with bulk reset/clear guard & edge-escape guard)
     this.vanishedScratch.length = 0;
     for (const [id, tracked] of this.trackedUnits) {
       if (tracked.lastSeenFrame !== this.frameSeq) {
-        this.vanishedScratch.push(tracked);
+        const escapedEdge =
+          worldWidth &&
+          worldHeight &&
+          (tracked.x < 28 || tracked.x > worldWidth - 28 || tracked.y < 28 || tracked.y > worldHeight - 28);
+        if (!escapedEdge) {
+          this.vanishedScratch.push(tracked);
+        }
         this.trackedUnits.delete(id);
       }
     }
@@ -368,11 +538,11 @@ export class VfxEngine {
         this.trailAccum -= emitSteps;
         for (let i = 0; i < units.length; i++) {
           const u = units[i];
-          const spd = Math.hypot(u.vx ?? 0, u.vy ?? 0);
-          if (spd < 1.35) continue;
+          const effSpd = Math.hypot(u.vx ?? 0, u.vy ?? 0) * (u.thrustScale ?? 1);
+          if (effSpd < 1.35) continue;
           // Emit probabilistically scaled by speed so 40 ships stay smooth and atmospheric
-          if (Math.random() < Math.min(0.85, spd * 0.08)) {
-            this.spawnEngineMote(u, spd);
+          if (Math.random() < Math.min(0.85, effSpd * 0.08)) {
+            this.spawnEngineMote(u, effSpd);
           }
         }
       }
@@ -410,6 +580,37 @@ export class VfxEngine {
       const eased = 1 - Math.pow(1 - t, 3);
       this.rRadius[i] = this.rMaxRadius[i] * eased;
     }
+
+    for (let i = 0; i < MAX_SHIELD_ARCS; i++) {
+      if (this.sActive[i] === 0) continue;
+      const nextLife = this.sLife[i] - dt;
+      if (nextLife <= 0) {
+        this.sActive[i] = 0;
+        continue;
+      }
+      this.sLife[i] = nextLife;
+      this.sX[i] += this.sVx[i] * dt;
+      this.sY[i] += this.sVy[i] * dt;
+    }
+
+    // Damped proximity camera micro-shake decay
+    if (this.shakeTrauma > 0.001) {
+      this.shakeTrauma = Math.max(0, this.shakeTrauma - dt * 2.1);
+      const mag = this.shakeTrauma * this.shakeTrauma * 9.0;
+      this.shakeX = (Math.sin(now * 0.067) * 0.65 + Math.cos(now * 0.113) * 0.35) * mag;
+      this.shakeY = (Math.cos(now * 0.079) * 0.65 + Math.sin(now * 0.127) * 0.35) * mag;
+    } else {
+      this.shakeTrauma = 0;
+      this.shakeX = 0;
+      this.shakeY = 0;
+    }
+  }
+
+  public getCameraShake(): { x: number; y: number } {
+    if (!(useSettingsStore.getState().cameraShakeEnabled ?? true)) {
+      return { x: 0, y: 0 };
+    }
+    return { x: this.shakeX, y: this.shakeY };
   }
 
   public render(ctx: CanvasRenderingContext2D, bounds: WorldBounds): void {
@@ -437,6 +638,32 @@ export class VfxEngine {
       ctx.lineWidth = Math.max(1, this.rWidth[i] * ratio);
       ctx.beginPath();
       ctx.arc(x, y, Math.max(1, r), 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // 1b. Directional segmented shield impact flash arcs
+    for (let i = 0; i < MAX_SHIELD_ARCS; i++) {
+      if (this.sActive[i] === 0) continue;
+      const x = this.sX[i];
+      const y = this.sY[i];
+      const r = this.sRadius[i];
+      if (x + r < bounds.minX || x - r > bounds.maxX || y + r < bounds.minY || y - r > bounds.maxY) {
+        continue;
+      }
+      const ratio = this.sLife[i] / this.sMaxLife[i];
+      const a0 = this.sAngle[i] - this.sSpread[i] * 0.5;
+      const a1 = this.sAngle[i] + this.sSpread[i] * 0.5;
+
+      ctx.strokeStyle = `rgba(56, 189, 248, ${(ratio * 0.92).toFixed(3)})`;
+      ctx.lineWidth = 4.2 * ratio + 1.2;
+      ctx.beginPath();
+      ctx.arc(x, y, r, a0, a1);
+      ctx.stroke();
+
+      ctx.strokeStyle = `rgba(224, 242, 254, ${(ratio * 0.95).toFixed(3)})`;
+      ctx.lineWidth = 1.6 * ratio + 0.6;
+      ctx.beginPath();
+      ctx.arc(x, y, r, a0 + 0.08, a1 - 0.08);
       ctx.stroke();
     }
 
@@ -477,5 +704,142 @@ export class VfxEngine {
     }
 
     ctx.restore();
+  }
+
+  /**
+   * Read-only iteration helpers allowing GPU renderers (WebGL2Renderer) to draw the
+   * exact same zero-GC particle/shockwave pools and harvest bright explosions as point lights.
+   */
+  public forEachRing(
+    bounds: WorldBounds,
+    cb: (x: number, y: number, radius: number, width: number, ratio: number, color: GlowColor) => void
+  ): void {
+    for (let i = 0; i < MAX_RINGS; i++) {
+      if (this.rActive[i] === 0) continue;
+      const x = this.rX[i];
+      const y = this.rY[i];
+      const r = this.rRadius[i];
+      if (x + r < bounds.minX || x - r > bounds.maxX || y + r < bounds.minY || y - r > bounds.maxY) {
+        continue;
+      }
+      const ratio = this.rLife[i] / this.rMaxLife[i];
+      cb(x, y, Math.max(1, r), Math.max(1, this.rWidth[i] * ratio), ratio, COLOR_LIST[this.rColor[i]]);
+    }
+  }
+
+  public forEachParticle(
+    bounds: WorldBounds,
+    cb: (
+      x: number,
+      y: number,
+      vx: number,
+      vy: number,
+      drawSize: number,
+      alpha: number,
+      color: GlowColor,
+      isStreak: boolean
+    ) => void
+  ): void {
+    for (let i = 0; i < MAX_PARTICLES; i++) {
+      if (this.pActive[i] === 0) continue;
+      const x = this.pX[i];
+      const y = this.pY[i];
+      const size = this.pSize[i];
+      if (
+        x + size < bounds.minX ||
+        x - size > bounds.maxX ||
+        y + size < bounds.minY ||
+        y - size > bounds.maxY
+      ) {
+        continue;
+      }
+      const ratio = this.pLife[i] / this.pMaxLife[i];
+      const alpha = Math.min(1, ratio * 1.15);
+      const drawSize = size * (0.45 + 0.55 * ratio);
+      cb(
+        x,
+        y,
+        this.pVx[i],
+        this.pVy[i],
+        drawSize,
+        alpha,
+        COLOR_LIST[this.pColor[i]],
+        this.pKind[i] === 1
+      );
+    }
+  }
+
+  public collectBrightLights(bounds: WorldBounds, out: VfxLightSample[], maxLights: number): void {
+    for (let i = 0; i < MAX_RINGS && out.length < maxLights; i++) {
+      if (this.rActive[i] === 0) continue;
+      const x = this.rX[i];
+      const y = this.rY[i];
+      const rad = Math.max(180, this.rMaxRadius[i] * 2.8);
+      if (
+        x + rad < bounds.minX ||
+        x - rad > bounds.maxX ||
+        y + rad < bounds.minY ||
+        y - rad > bounds.maxY
+      ) {
+        continue;
+      }
+      const ratio = this.rLife[i] / this.rMaxLife[i];
+      const intensity = ratio * ratio * 2.4;
+      const rgb = LIGHT_RGB[this.rColor[i]];
+      out.push({
+        x,
+        y,
+        radius: rad,
+        r: rgb[0] * intensity,
+        g: rgb[1] * intensity,
+        b: rgb[2] * intensity,
+      });
+    }
+  }
+
+  public forEachShieldArc(
+    bounds: WorldBounds,
+    cb: (x: number, y: number, radius: number, startAngle: number, endAngle: number, ratio: number) => void
+  ): void {
+    for (let i = 0; i < MAX_SHIELD_ARCS; i++) {
+      if (this.sActive[i] === 0) continue;
+      const x = this.sX[i];
+      const y = this.sY[i];
+      const r = this.sRadius[i];
+      if (x + r < bounds.minX || x - r > bounds.maxX || y + r < bounds.minY || y - r > bounds.maxY) {
+        continue;
+      }
+      const ratio = this.sLife[i] / this.sMaxLife[i];
+      const half = this.sSpread[i] * 0.5;
+      cb(x, y, r, this.sAngle[i] - half, this.sAngle[i] + half, ratio);
+    }
+  }
+
+  public collectDistortions(
+    bounds: WorldBounds,
+    out: VfxDistortionSample[],
+    maxCount: number
+  ): void {
+    for (let i = 0; i < MAX_RINGS && out.length < maxCount; i++) {
+      if (this.rActive[i] === 0) continue;
+      // Only large explosion shockwaves warp space (skip small shield hit ripples)
+      const maxR = this.rMaxRadius[i];
+      if (maxR < 70) continue;
+      const x = this.rX[i];
+      const y = this.rY[i];
+      const r = this.rRadius[i];
+      if (x + maxR < bounds.minX || x - maxR > bounds.maxX || y + maxR < bounds.minY || y - maxR > bounds.maxY) {
+        continue;
+      }
+      const ratio = this.rLife[i] / this.rMaxLife[i];
+      const progress = Math.min(1, r / Math.max(1, maxR));
+      out.push({
+        x,
+        y,
+        radius: maxR * 1.15,
+        strength: ratio * ratio * 0.022,
+        progress,
+      });
+    }
   }
 }

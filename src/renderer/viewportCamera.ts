@@ -6,6 +6,13 @@ export interface Vec2 {
   y: number;
 }
 
+export interface FitPadding {
+  top?: number;
+  right?: number;
+  bottom?: number;
+  left?: number;
+}
+
 export type ViewportCameraState =
   | {
       mode: 'camera';
@@ -17,6 +24,7 @@ export type ViewportCameraState =
       mode: 'fit';
       arenaWidth: number;
       arenaHeight: number;
+      padding?: FitPadding;
     };
 
 export interface CameraTransform {
@@ -43,13 +51,19 @@ export function computeCameraTransform(
   viewHeight: number
 ): CameraTransform {
   if (camera.mode === 'fit') {
-    const arenaW = camera.arenaWidth > 0 ? camera.arenaWidth : 2400;
-    const arenaH = camera.arenaHeight > 0 ? camera.arenaHeight : 1600;
-    const scale = Math.min(viewWidth / arenaW, viewHeight / arenaH);
+    const arenaW = camera.arenaWidth > 0 ? camera.arenaWidth : 2800;
+    const arenaH = camera.arenaHeight > 0 ? camera.arenaHeight : 1400;
+    const padTop = Math.max(0, camera.padding?.top ?? 0);
+    const padRight = Math.max(0, camera.padding?.right ?? 0);
+    const padBottom = Math.max(0, camera.padding?.bottom ?? 0);
+    const padLeft = Math.max(0, camera.padding?.left ?? 0);
+    const availW = Math.max(1, viewWidth - padLeft - padRight);
+    const availH = Math.max(1, viewHeight - padTop - padBottom);
+    const scale = Math.min(availW / arenaW, availH / arenaH);
     return {
       scale,
-      offsetX: (viewWidth - arenaW * scale) / 2,
-      offsetY: (viewHeight - arenaH * scale) / 2,
+      offsetX: padLeft + (availW - arenaW * scale) / 2,
+      offsetY: padTop + (availH - arenaH * scale) / 2,
     };
   }
 

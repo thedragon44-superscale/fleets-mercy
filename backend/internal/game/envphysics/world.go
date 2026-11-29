@@ -18,21 +18,97 @@ type World struct {
 	nextObjectID       uint32
 	nextComponentID    uint32
 	cometCooldownTicks int
+
+	// Immutable startup snapshot for Space Pirates dynamic worlds so admin edits only affect newly created rooms
+	spFrozen             bool
+	spTargetClusterCount int
+	spResources          map[string]models.SPResource
+	spBlueprints         map[int]models.EnvBlueprint
+	spPoolEntries        []models.SPEnvPoolEntry
+	spModePools          []models.ModeEnvPoolEntry
+	spLegacyClusters     []models.SPClusterVariant
 }
 
-// NewDynamicWorld creates a dynamic Space Pirates arena hydrated from sp_env_pool (with graceful fallbacks).
+// NewDynamicWorld creates a dynamic Space Pirates arena hydrated from an immutable snapshot of sp_env_pool & SPCache.
 func NewDynamicWorld(arenaW, arenaH float64) *World {
+	db.SPCache.Mu.RLock()
+	targetCount := db.SPCache.Ruleset.TargetClusterCount
+	resCopy := make(map[string]models.SPResource, len(db.SPCache.Resources))
+	for k, v := range db.SPCache.Resources {
+		resCopy[k] = v
+	}
+	db.SPCache.Mu.RUnlock()
+	return NewDynamicWorldWithSnapshot(arenaW, arenaH, targetCount, resCopy)
+}
+
+// NewDynamicWorldWithSnapshot freezes the Space Pirates ruleset/resources/env_pool onto this World instance
+// so subsequent admin config updates never mutate a live room.
+func NewDynamicWorldWithSnapshot(
+	arenaW, arenaH float64,
+	targetClusterCount int,
+	resources map[string]models.SPResource,
+) *World {
+	return NewDynamicWorldForMode("space_pirates", arenaW, arenaH, targetClusterCount, resources)
+}
+
+// NewDynamicWorldForMode creates a dynamic drifting celestial arena hydrated from mode_env_pools[modeKey]
+// (falling back to space_pirates pool if modeKey has no dedicated pool rows yet).
+func NewDynamicWorldForMode(
+	modeKey string,
+	arenaW, arenaH float64,
+	targetClusterCount int,
+	resources map[string]models.SPResource,
+) *World {
+	if modeKey == "" {
+		modeKey = "space_pirates"
+	}
 	if arenaW <= 0 {
 		arenaW = 2400.0
 	}
 	if arenaH <= 0 {
 		arenaH = 1600.0
 	}
+	if targetClusterCount <= 0 {
+		targetClusterCount = 5
+	}
+
+	resSnap := make(map[string]models.SPResource, len(resources))
+	for k, v := range resources {
+		resSnap[k] = v
+	}
+
+	db.EnvCache.Mu.RLock()
+	bpSnap := make(map[int]models.EnvBlueprint, len(db.EnvCache.Blueprints))
+	for k, v := range db.EnvCache.Blueprints {
+		bpSnap[k] = v
+	}
+	poolSnap := make([]models.SPEnvPoolEntry, len(db.EnvCache.SPPool))
+	copy(poolSnap, db.EnvCache.SPPool)
+	modePoolSrc := db.EnvCache.PoolsByMode[modeKey]
+	if len(modePoolSrc) == 0 && modeKey != "space_pirates" {
+		modePoolSrc = db.EnvCache.PoolsByMode["space_pirates"]
+	}
+	modePoolSnap := make([]models.ModeEnvPoolEntry, len(modePoolSrc))
+	copy(modePoolSnap, modePoolSrc)
+	db.EnvCache.Mu.RUnlock()
+
+	db.SPCache.Mu.RLock()
+	clusterSnap := make([]models.SPClusterVariant, len(db.SPCache.Clusters))
+	copy(clusterSnap, db.SPCache.Clusters)
+	db.SPCache.Mu.RUnlock()
+
 	w := &World{
-		ArenaWidth:         arenaW,
-		ArenaHeight:        arenaH,
-		Objects:            make([]*ActiveEnvObject, 0, 12),
-		cometCooldownTicks: 12 * TickRateHz,
+		ArenaWidth:           arenaW,
+		ArenaHeight:          arenaH,
+		Objects:              make([]*ActiveEnvObject, 0, 12),
+		cometCooldownTicks:   12 * TickRateHz,
+		spFrozen:             true,
+		spTargetClusterCount: targetClusterCount,
+		spResources:          resSnap,
+		spBlueprints:         bpSnap,
+		spPoolEntries:        poolSnap,
+		spModePools:          modePoolSnap,
+		spLegacyClusters:     clusterSnap,
 	}
 	w.SeedFromSPPool()
 	return w
@@ -217,13 +293,31 @@ func (w *World) StepAuthored() {
 
 // --- DYNAMIC SPAWNER MODE (SPACE PIRATES) ---
 
-func (w *World) SeedFromSPPool() {
+func (w *World) dynamicTargetClusterCount() int {
+	if w.spFrozen && w.spTargetClusterCount > 0 {
+		return w.spTargetClusterCount
+	}
 	db.SPCache.Mu.RLock()
 	targetCount := db.SPCache.Ruleset.TargetClusterCount
 	db.SPCache.Mu.RUnlock()
 	if targetCount <= 0 {
-		targetCount = 5
+		return 5
 	}
+	return targetCount
+}
+
+func (w *World) dynamicResources() map[string]models.SPResource {
+	if w.spFrozen && w.spResources != nil {
+		return w.spResources
+	}
+	db.SPCache.Mu.RLock()
+	resources := db.SPCache.Resources
+	db.SPCache.Mu.RUnlock()
+	return resources
+}
+
+func (w *World) SeedFromSPPool() {
+	targetCount := w.dynamicTargetClusterCount()
 	for i := 0; i < targetCount; i++ {
 		if !w.spawnDynamicFromPool(true) {
 			break
@@ -235,13 +329,7 @@ func (w *World) SeedFromSPPool() {
 // Returns IDs of objects that wrapped or expired this tick so harvesters detach cleanly.
 func (w *World) StepDynamic() map[uint32]bool {
 	detached := make(map[uint32]bool)
-
-	db.SPCache.Mu.RLock()
-	targetCount := db.SPCache.Ruleset.TargetClusterCount
-	db.SPCache.Mu.RUnlock()
-	if targetCount <= 0 {
-		targetCount = 5
-	}
+	targetCount := w.dynamicTargetClusterCount()
 
 	expiredParents := make(map[uint32]bool)
 	parentByID := make(map[uint32]*ActiveEnvObject, len(w.Objects))
@@ -324,12 +412,22 @@ type poolCandidate struct {
 	maxWraps      *int
 }
 
-func collectActiveSPPoolCandidates(transientOnly bool) ([]poolCandidate, map[int]models.EnvBlueprint) {
-	db.EnvCache.Mu.RLock()
-	spPool := db.EnvCache.SPPool
-	modePools := db.EnvCache.PoolsByMode["space_pirates"]
-	bpMap := db.EnvCache.Blueprints
-	db.EnvCache.Mu.RUnlock()
+func (w *World) collectActiveSPPoolCandidates(transientOnly bool) ([]poolCandidate, map[int]models.EnvBlueprint) {
+	var spPool []models.SPEnvPoolEntry
+	var modePools []models.ModeEnvPoolEntry
+	var bpMap map[int]models.EnvBlueprint
+
+	if w.spFrozen {
+		spPool = w.spPoolEntries
+		modePools = w.spModePools
+		bpMap = w.spBlueprints
+	} else {
+		db.EnvCache.Mu.RLock()
+		spPool = db.EnvCache.SPPool
+		modePools = db.EnvCache.PoolsByMode["space_pirates"]
+		bpMap = db.EnvCache.Blueprints
+		db.EnvCache.Mu.RUnlock()
+	}
 
 	out := make([]poolCandidate, 0, len(spPool)+len(modePools))
 
@@ -386,7 +484,7 @@ func collectActiveSPPoolCandidates(transientOnly bool) ([]poolCandidate, map[int
 }
 
 func (w *World) spawnDynamicFromPool(placeInside bool) bool {
-	cands, bpMap := collectActiveSPPoolCandidates(false)
+	cands, bpMap := w.collectActiveSPPoolCandidates(false)
 	if len(cands) == 0 {
 		return w.spawnLegacyClusterFallback(placeInside)
 	}
@@ -431,7 +529,7 @@ func (w *World) stepCometSpawner() {
 		return
 	}
 
-	cands, bpMap := collectActiveSPPoolCandidates(true)
+	cands, bpMap := w.collectActiveSPPoolCandidates(true)
 	if len(cands) == 0 {
 		w.cometCooldownTicks = 20 * TickRateHz
 		return
@@ -475,9 +573,7 @@ func (w *World) stepCometSpawner() {
 }
 
 func (w *World) instantiateDynamicObject(cand poolCandidate, placeInside bool, bpMap map[int]models.EnvBlueprint) *ActiveEnvObject {
-	db.SPCache.Mu.RLock()
-	resources := db.SPCache.Resources
-	db.SPCache.Mu.RUnlock()
+	resources := w.dynamicResources()
 
 	bp := cand.blueprint
 	mot := bp.MotionProfile
@@ -624,9 +720,14 @@ func (w *World) instantiateDynamicObject(cand poolCandidate, placeInside bool, b
 }
 
 func (w *World) spawnLegacyClusterFallback(placeInside bool) bool {
-	db.SPCache.Mu.RLock()
-	variants := db.SPCache.Clusters
-	db.SPCache.Mu.RUnlock()
+	var variants []models.SPClusterVariant
+	if w.spFrozen {
+		variants = w.spLegacyClusters
+	} else {
+		db.SPCache.Mu.RLock()
+		variants = db.SPCache.Clusters
+		db.SPCache.Mu.RUnlock()
+	}
 	if len(variants) == 0 {
 		return false
 	}
@@ -845,9 +946,7 @@ func (w *World) FindComponentByID(compID uint32) (*EnvComponent, bool) {
 }
 
 func (w *World) FindNearestResourceNode(pos Vec2, harvesterClass string) (*EnvComponent, bool) {
-	db.SPCache.Mu.RLock()
-	resources := db.SPCache.Resources
-	db.SPCache.Mu.RUnlock()
+	resources := w.dynamicResources()
 
 	var best *EnvComponent
 	bestDist := math.MaxFloat64

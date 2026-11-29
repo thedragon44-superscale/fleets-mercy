@@ -2,6 +2,7 @@
 import React, { useMemo } from 'react';
 import { UNIT_DB } from '../../garage/GarageDashboard';
 import { useUnitTemplates } from '../../../hooks/useUnitTemplates';
+import { GlassSelect } from '../../common/GlassSelect';
 
 interface UnitConfigHeaderProps {
   selectedUnitId: string;
@@ -60,18 +61,20 @@ export const UnitConfigHeader: React.FC<UnitConfigHeaderProps> = ({
       </div>
 
       <div className="flex items-center gap-2 shrink-0">
-        <select
+        <GlassSelect
           value={selectedUnitId}
-          onChange={(e) => onSelectUnit(e.target.value)}
-          className="bg-[#161922] text-cyan-300 border border-slate-700 hover:border-cyan-500/60 rounded-lg px-2.5 py-1.5 text-[10px] font-bold uppercase focus:outline-none focus:border-cyan-400 cursor-pointer max-w-[180px]"
+          options={unitOptions.map((u) => ({
+            value: u.id,
+            label: u.name,
+            sublabel: u.role,
+          }))}
+          onChange={onSelectUnit}
+          accent="cyan"
+          size="xs"
+          align="right"
+          className="w-40"
           title="Switch inspected unit blueprint"
-        >
-          {unitOptions.map((u) => (
-            <option key={u.id} value={u.id} className="bg-[#0f1115] text-slate-100">
-              {u.name}
-            </option>
-          ))}
-        </select>
+        />
 
         <button
           onClick={onClose}

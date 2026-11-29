@@ -77,7 +77,7 @@ function hash2D(ix: number, iy: number, salt: number): number {
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 
-function buildSeamlessNebulaTile(): HTMLCanvasElement {
+export function buildSeamlessNebulaTile(): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
   canvas.width = NEBULA_TILE_SIZE;
   canvas.height = NEBULA_TILE_SIZE;

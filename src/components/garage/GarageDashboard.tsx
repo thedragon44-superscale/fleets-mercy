@@ -2,6 +2,15 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { API_BASE_URL } from '../../config';
 import { useUnitTemplates } from '../../hooks/useUnitTemplates';
+import { MenuSpaceBackdrop } from '../common/MenuSpaceBackdrop';
+import { LoadingIndicator } from '../common/LoadingIndicator';
+import {
+  IconArrowLeft,
+  IconArrowRight,
+  IconClose,
+  IconHangar,
+  IconLogout,
+} from '../common/TacticalIcons';
 
 export interface UnitBlueprint {
   id: string;
@@ -133,6 +142,36 @@ export let UNIT_DB: UnitBlueprint[] = BASE_CATALOG_METADATA.map((m) => ({
   ammoCapacity: '0',
 }));
 
+export type SquadFormationType = 'WEDGE' | 'LINE_ABREAST' | 'ECHELON' | 'BOX_GUARD';
+export type SquadDoctrineType = 'SEEK' | 'GUARD' | 'FLANK' | 'SCREEN' | 'ESCORT';
+export type BattalionStanceType = 'AGGRESSIVE_BLITZ' | 'CONSOLIDATED_DEFENSE' | 'BALANCED_HOLD';
+
+export interface TacticalSquadConfig {
+  squadId: number;
+  battalionId: number;
+  leaderSlot: number;
+  defaultFormation: SquadFormationType;
+  defaultDoctrine: SquadDoctrineType;
+  units: string[];
+  buddyLinks?: { sourceSlot: number; targetSlot: number }[];
+}
+
+export interface TacticalBattalionConfig {
+  battalionId: number;
+  commandStance: BattalionStanceType;
+  escorts: string[];
+  squadIds: number[];
+}
+
+export interface LoadoutTacticalConfig {
+  battalions?: TacticalBattalionConfig[];
+  squads?: TacticalSquadConfig[];
+}
+
+const FORMATION_OPTIONS: SquadFormationType[] = ['WEDGE', 'LINE_ABREAST', 'ECHELON', 'BOX_GUARD'];
+const DOCTRINE_OPTIONS: SquadDoctrineType[] = ['SEEK', 'GUARD', 'FLANK', 'SCREEN', 'ESCORT'];
+const STANCE_OPTIONS: BattalionStanceType[] = ['AGGRESSIVE_BLITZ', 'BALANCED_HOLD', 'CONSOLIDATED_DEFENSE'];
+
 export interface LoadoutData {
   id: number;
   playerId: number;
@@ -144,11 +183,13 @@ export interface LoadoutData {
   squad3: string[];
   squad4: string[];
   squadLeaders?: { [squadKey: string]: number };
+  tacticalConfig?: LoadoutTacticalConfig;
 }
 
 interface GarageProps {
   player: { id: number; username: string };
   onLaunchPractice: (activeLoadout: LoadoutData) => void;
+  onLaunchBasicMatch?: (activeLoadout: LoadoutData) => void;
   onLogout: () => void;
   onNavigateHome: () => void;
 }
@@ -181,7 +222,13 @@ const formatStat = (val: number | undefined, suffix: string = ''): string => {
   return Number.isInteger(val) ? `${val}${suffix}` : `${val.toFixed(2)}${suffix}`;
 };
 
-export const GarageDashboard: React.FC<GarageProps> = ({ player, onLaunchPractice, onLogout, onNavigateHome }) => {
+export const GarageDashboard: React.FC<GarageProps> = ({
+  player,
+  onLaunchPractice,
+  onLaunchBasicMatch,
+  onLogout,
+  onNavigateHome,
+}) => {
   const { templates } = useUnitTemplates();
 
   const unitDbState: UnitBlueprint[] = useMemo(() => {
@@ -246,15 +293,34 @@ export const GarageDashboard: React.FC<GarageProps> = ({ player, onLaunchPractic
       const res = await fetch(`${API_BASE_URL}/api/loadouts?playerId=${player.id}`);
       const data = await res.json();
       if (Array.isArray(data)) {
-        const formatted = data.map((l) => ({
-          ...l,
-          fleetComposition: typeof l.fleetComposition === 'string' ? JSON.parse(l.fleetComposition) : (l.fleetComposition || {}),
-          squad1: typeof l.squad1 === 'string' ? JSON.parse(l.squad1) : (l.squad1 || []),
-          squad2: typeof l.squad2 === 'string' ? JSON.parse(l.squad2) : (l.squad2 || []),
-          squad3: typeof l.squad3 === 'string' ? JSON.parse(l.squad3) : (l.squad3 || []),
-          squad4: typeof l.squad4 === 'string' ? JSON.parse(l.squad4) : (l.squad4 || []),
-          squadLeaders: typeof l.squadLeaders === 'string' ? JSON.parse(l.squadLeaders) : (l.squadLeaders || {}),
-        }));
+        const formatted: LoadoutData[] = data.map((l) => {
+          const parsedTac: LoadoutTacticalConfig =
+            typeof l.tacticalConfig === 'string'
+              ? JSON.parse(l.tacticalConfig)
+              : l.tacticalConfig || {};
+          const parsedLeaders: { [squadKey: string]: number } =
+            typeof l.squadLeaders === 'string'
+              ? JSON.parse(l.squadLeaders)
+              : l.squadLeaders || {};
+          if (parsedTac.squads) {
+            parsedTac.squads.forEach((sq) => {
+              const key = `squad${sq.squadId}`;
+              if (parsedLeaders[key] === undefined && typeof sq.leaderSlot === 'number') {
+                parsedLeaders[key] = sq.leaderSlot;
+              }
+            });
+          }
+          return {
+            ...l,
+            fleetComposition: typeof l.fleetComposition === 'string' ? JSON.parse(l.fleetComposition) : (l.fleetComposition || {}),
+            squad1: typeof l.squad1 === 'string' ? JSON.parse(l.squad1) : (l.squad1 || []),
+            squad2: typeof l.squad2 === 'string' ? JSON.parse(l.squad2) : (l.squad2 || []),
+            squad3: typeof l.squad3 === 'string' ? JSON.parse(l.squad3) : (l.squad3 || []),
+            squad4: typeof l.squad4 === 'string' ? JSON.parse(l.squad4) : (l.squad4 || []),
+            squadLeaders: parsedLeaders,
+            tacticalConfig: parsedTac,
+          };
+        });
         setLoadouts(formatted);
         const current = formatted.find((l) => l.loadoutIndex === activeSlot) || formatted[0];
         if (current) {
@@ -407,12 +473,91 @@ export const GarageDashboard: React.FC<GarageProps> = ({ player, onLaunchPractic
     setActiveLoadout({ ...activeLoadout, squadLeaders: currentLeaders });
   };
 
+  const getSquadTactical = (sqIdx: number): TacticalSquadConfig => {
+    const existing = activeLoadout?.tacticalConfig?.squads?.find((s) => s.squadId === sqIdx + 1);
+    const sqKey = SQUAD_KEYS[sqIdx];
+    const units = activeLoadout ? activeLoadout[sqKey] : [];
+    const leaderSlot = activeLoadout?.squadLeaders?.[sqKey] ?? existing?.leaderSlot ?? 0;
+    return {
+      squadId: sqIdx + 1,
+      battalionId: existing?.battalionId ?? 0,
+      leaderSlot,
+      defaultFormation: existing?.defaultFormation ?? 'WEDGE',
+      defaultDoctrine: existing?.defaultDoctrine ?? 'SEEK',
+      units,
+      buddyLinks: existing?.buddyLinks ?? [],
+    };
+  };
+
+  const updateSquadTactical = (sqIdx: number, patch: Partial<TacticalSquadConfig>) => {
+    if (!activeLoadout) return;
+    const currentSquads: TacticalSquadConfig[] = SQUAD_KEYS.map((_, i) => getSquadTactical(i));
+    currentSquads[sqIdx] = { ...currentSquads[sqIdx], ...patch, squadId: sqIdx + 1 };
+    setActiveLoadout({
+      ...activeLoadout,
+      tacticalConfig: {
+        ...(activeLoadout.tacticalConfig || {}),
+        squads: currentSquads,
+      },
+    });
+  };
+
+  const getBattalionStance = (battalionId: number): BattalionStanceType => {
+    const found = activeLoadout?.tacticalConfig?.battalions?.find((b) => b.battalionId === battalionId);
+    return found?.commandStance ?? 'BALANCED_HOLD';
+  };
+
+  const updateBattalionStance = (battalionId: number, commandStance: BattalionStanceType) => {
+    if (!activeLoadout) return;
+    const existing = activeLoadout.tacticalConfig?.battalions || [];
+    const nextBatts: TacticalBattalionConfig[] = [1, 2].map((bid) => {
+      const prev = existing.find((b) => b.battalionId === bid);
+      return {
+        battalionId: bid,
+        commandStance: bid === battalionId ? commandStance : prev?.commandStance ?? 'BALANCED_HOLD',
+        escorts: prev?.escorts ?? [],
+        squadIds: SQUAD_KEYS.map((_, i) => i + 1).filter((sid) => getSquadTactical(sid - 1).battalionId === bid),
+      };
+    });
+    setActiveLoadout({
+      ...activeLoadout,
+      tacticalConfig: {
+        ...(activeLoadout.tacticalConfig || {}),
+        battalions: nextBatts,
+      },
+    });
+  };
+
+  const buildSynchronizedTacticalConfig = (): LoadoutTacticalConfig => {
+    const squads: TacticalSquadConfig[] = SQUAD_KEYS.map((sqKey, i) => {
+      const base = getSquadTactical(i);
+      return {
+        ...base,
+        units: activeLoadout ? activeLoadout[sqKey] : [],
+        leaderSlot: activeLoadout?.squadLeaders?.[sqKey] ?? base.leaderSlot ?? 0,
+      };
+    });
+    const battCount = Math.min(2, activeLoadout?.fleetComposition?.['battalion_command_ship'] || 0);
+    const battalions: TacticalBattalionConfig[] = [];
+    for (let bid = 1; bid <= battCount; bid++) {
+      const prev = activeLoadout?.tacticalConfig?.battalions?.find((b) => b.battalionId === bid);
+      battalions.push({
+        battalionId: bid,
+        commandStance: prev?.commandStance ?? 'BALANCED_HOLD',
+        escorts: prev?.escorts ?? [],
+        squadIds: squads.filter((s) => s.battalionId === bid && s.units.length > 0).map((s) => s.squadId),
+      });
+    }
+    return { battalions, squads };
+  };
+
   const saveCurrentLoadout = async () => {
     if (!activeLoadout) return;
     setSaving(true);
     setStatusMsg('');
 
     try {
+      const tacticalConfig = buildSynchronizedTacticalConfig();
       const payload = {
         playerId: player.id,
         loadoutIndex: activeLoadout.loadoutIndex,
@@ -423,6 +568,7 @@ export const GarageDashboard: React.FC<GarageProps> = ({ player, onLaunchPractic
         squad3: activeLoadout.squad3,
         squad4: activeLoadout.squad4,
         squadLeaders: activeLoadout.squadLeaders || {},
+        tacticalConfig,
       };
 
       const res = await fetch(`${API_BASE_URL}/api/loadouts/save`, {
@@ -445,53 +591,77 @@ export const GarageDashboard: React.FC<GarageProps> = ({ player, onLaunchPractic
   };
 
   if (!activeLoadout) {
-    return (
-      <div className="text-cyan-400 bg-[#0b0e14] h-screen p-5 font-mono">
-        INITIALIZING HANGAR BAY...
-      </div>
-    );
+    return <LoadingIndicator message="INITIALIZING HANGAR BAY..." />;
   }
 
   const totalWeight = calculateTotalWeight();
   const isOverCapacity = totalWeight > MAX_FLEET_WEIGHT;
 
-  return (
-    <div className="fixed inset-0 w-screen h-screen overflow-hidden bg-[#0b0e14] text-slate-100 flex flex-col p-2 gap-2 font-mono select-none">
+  const getShipAssetUrl = (unitId: string) =>
+    new URL(`../../assets/${ASSET_FILENAME_MAP[unitId] || 'viper.png'}`, import.meta.url).href;
 
-      {/* UNIFIED COMPACT COMMAND HEADER */}
-      <header className="bg-[#0f1115] border border-slate-800/80 rounded-xl px-3 py-2 flex items-center justify-between shadow-lg shrink-0 gap-4">
+  return (
+    <div className="fixed inset-0 w-screen h-screen overflow-hidden bg-[#050811] text-slate-100 flex flex-col select-none">
+      <MenuSpaceBackdrop accentTint="cyan" />
+
+      {/* UNIFIED FROSTED COMMAND HEADER */}
+      <header className="relative z-20 shrink-0 bg-[#070b15]/82 backdrop-blur-xl border-b border-white/[0.08] px-4 py-2.5 flex flex-wrap items-center justify-between shadow-[0_8px_30px_rgba(0,0,0,0.45)] gap-3">
+        <div className="pointer-events-none absolute top-0 left-0 right-0 h-[1px] bg-gradient-to-r from-cyan-400/55 via-sky-400/20 to-amber-400/40" />
 
         {/* Branding & Pilot */}
-        <div className="flex items-center gap-2.5 shrink-0">
-          <div className="w-7 h-7 rounded-lg bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center text-cyan-400 font-black text-xs">
-            ⚡
+        <div className="flex items-center gap-3 shrink-0">
+          <button
+            type="button"
+            onClick={onNavigateHome}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.1] border border-white/[0.1] text-slate-200 text-xs font-semibold transition cursor-pointer"
+          >
+            <IconArrowLeft size={13} className="text-slate-400" />
+            <span>Bridge</span>
+          </button>
+          <div className="h-6 w-[1px] bg-white/[0.08]" />
+          <div className="w-8 h-8 rounded-xl bg-cyan-500/12 border border-cyan-400/35 flex items-center justify-center text-cyan-300 shadow-[0_0_16px_rgba(34,211,238,0.18)]">
+            <IconHangar size={16} />
           </div>
           <div>
-            <h1 className="text-xs font-black tracking-tight text-white uppercase leading-tight">Hangar Bay Command</h1>
-            <p className="text-[9px] font-bold text-slate-400 tracking-wider uppercase">Pilot: {player.username}</p>
+            <h1 className="font-display text-base font-bold tracking-[0.1em] text-white uppercase leading-none">
+              Hangar Bay Command
+            </h1>
+            <p className="text-[10px] font-mono text-slate-400 uppercase tracking-wider mt-0.5">
+              Pilot: {player.username}
+            </p>
           </div>
         </div>
 
         {/* Slot Selector & Fleet Tier Tabs */}
-        <div className="flex items-center gap-3">
-          <div className="flex bg-[#161922] p-0.5 rounded-lg border border-slate-800 gap-1 shrink-0">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex glass-recessed p-1 rounded-xl gap-1 shrink-0">
             {FLEET_SLOTS.map((idx) => (
               <button
                 key={idx}
+                type="button"
                 onClick={() => handleSelectSlot(idx)}
-                className={`px-2.5 py-1 rounded-md text-[10px] font-black uppercase transition-all ${activeSlot === idx ? 'bg-cyan-500 text-slate-950 shadow-md' : 'text-slate-400 hover:text-white'}`}
+                className={`px-2.5 py-1 rounded-lg text-[10px] font-mono font-bold uppercase transition-all cursor-pointer ${
+                  activeSlot === idx
+                    ? 'bg-cyan-400 text-slate-950 shadow-[0_0_12px_rgba(34,211,238,0.35)]'
+                    : 'text-slate-400 hover:text-white hover:bg-white/[0.04]'
+                }`}
               >
                 Slot 0{idx}
               </button>
             ))}
           </div>
 
-          <div className="flex bg-[#161922] p-0.5 rounded-lg border border-slate-800 gap-1 shrink-0">
+          <div className="flex glass-recessed p-1 rounded-xl gap-1 shrink-0">
             {FLEET_TIERS.map((tier) => (
               <button
                 key={tier}
+                type="button"
                 onClick={() => setActiveTier(tier)}
-                className={`px-3 py-1 rounded-md text-[10px] font-black uppercase transition-all ${activeTier === tier ? 'bg-amber-500 text-slate-950 shadow-md' : 'text-slate-400 hover:text-white'}`}
+                className={`px-3 py-1 rounded-lg text-[10px] font-mono font-bold uppercase transition-all cursor-pointer ${
+                  activeTier === tier
+                    ? 'bg-amber-400 text-slate-950 shadow-[0_0_12px_rgba(251,191,36,0.35)]'
+                    : 'text-slate-400 hover:text-white hover:bg-white/[0.04]'
+                }`}
               >
                 {tier.replace('_', ' ')}
               </button>
@@ -500,21 +670,31 @@ export const GarageDashboard: React.FC<GarageProps> = ({ player, onLaunchPractic
         </div>
 
         {/* Loadout Name & Weight Bar */}
-        <div className="flex items-center gap-3 bg-[#161922] px-3 py-1 rounded-lg border border-slate-800 flex-1 max-w-xs">
+        <div className="flex items-center gap-3 glass-recessed px-3 py-1.5 rounded-xl flex-1 max-w-xs min-w-[210px]">
           <input
             type="text"
             value={activeLoadout.name}
             onChange={(e) => setActiveLoadout({ ...activeLoadout, name: e.target.value })}
-            className="bg-transparent text-[11px] font-bold text-cyan-400 focus:outline-none w-28 truncate"
+            className="bg-transparent text-xs font-mono font-bold text-cyan-300 focus:outline-none w-28 truncate"
           />
           <div className="flex-1">
-            <div className={`flex justify-between text-[9px] font-bold uppercase mb-0.5 ${isOverCapacity ? 'text-red-400' : 'text-slate-400'}`}>
+            <div
+              className={`flex justify-between text-[9px] font-mono font-bold uppercase mb-1 ${
+                isOverCapacity ? 'text-rose-400' : 'text-slate-400'
+              }`}
+            >
               <span>Weight</span>
-              <span>{totalWeight}/{MAX_FLEET_WEIGHT}</span>
+              <span>
+                {totalWeight}/{MAX_FLEET_WEIGHT}
+              </span>
             </div>
-            <div className="w-full bg-slate-900 h-1 rounded-full overflow-hidden">
+            <div className="w-full bg-slate-900 h-1.5 rounded-full overflow-hidden">
               <div
-                className={`h-full transition-all ${isOverCapacity ? 'bg-red-500' : 'bg-cyan-400'}`}
+                className={`h-full rounded-full transition-all ${
+                  isOverCapacity
+                    ? 'bg-rose-500 shadow-[0_0_10px_rgba(244,63,94,0.7)]'
+                    : 'bg-gradient-to-r from-cyan-400 to-sky-400 shadow-[0_0_10px_rgba(34,211,238,0.5)]'
+                }`}
                 style={{ width: `${Math.min((totalWeight / MAX_FLEET_WEIGHT) * 100, 100)}%` }}
               />
             </div>
@@ -524,46 +704,44 @@ export const GarageDashboard: React.FC<GarageProps> = ({ player, onLaunchPractic
         {/* Action Controls */}
         <div className="flex items-center gap-2 shrink-0">
           <button
+            type="button"
             onClick={handleClearLoadout}
-            className="bg-red-500/10 hover:bg-red-500 text-red-400 hover:text-white border border-red-500/30 font-black px-2.5 py-1 rounded-lg text-[10px] uppercase tracking-wider transition-all"
+            className="bg-rose-500/10 hover:bg-rose-500/24 text-rose-300 border border-rose-400/35 font-semibold px-2.5 py-1.5 rounded-lg text-[11px] uppercase tracking-wider transition-all cursor-pointer"
             title="Wipe current loadout"
           >
             Clear
           </button>
           <button
+            type="button"
             onClick={saveCurrentLoadout}
             disabled={saving}
-            className="bg-amber-500 hover:bg-amber-600 text-slate-950 font-black px-3 py-1 rounded-lg text-[10px] uppercase tracking-wider transition-all"
+            className="bg-gradient-to-r from-amber-400 to-orange-400 hover:from-amber-300 hover:to-orange-300 text-slate-950 font-display font-bold px-3.5 py-1.5 rounded-lg text-xs uppercase tracking-[0.12em] transition-all cursor-pointer shadow-md"
           >
             {saving ? 'Saving...' : 'Save'}
           </button>
           <button
-            onClick={onNavigateHome}
-            className="bg-slate-800 hover:bg-slate-700 text-cyan-400 border border-slate-700 px-2.5 py-1 rounded-lg font-bold text-[10px] uppercase transition-all"
-          >
-            Menu
-          </button>
-          <button
+            type="button"
             onClick={onLogout}
-            className="bg-red-500/10 hover:bg-red-500 text-red-400 hover:text-white border border-red-500/30 px-2.5 py-1 rounded-lg font-bold text-[10px] uppercase transition-all"
+            title="Log Out"
+            className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/25 text-rose-300 border border-rose-400/30 transition-all cursor-pointer"
           >
-            ✕
+            <IconLogout size={14} />
           </button>
         </div>
-
       </header>
 
       {/* MAIN 3-COLUMN GRID */}
-      <div className="grid grid-cols-1 md:grid-cols-12 gap-2 flex-1 min-h-0">
-
+      <div className="relative z-10 grid grid-cols-1 md:grid-cols-12 gap-3 p-3 flex-1 min-h-0 animate-menu-in">
         {/* COLUMN 1: REQUISITION CATALOG (Scrollable) */}
-        <div className="md:col-span-3 bg-[#0f1115] border border-slate-800/80 rounded-xl p-2.5 flex flex-col min-h-0 shadow-xl">
-          <div className="flex justify-between items-center pb-2 border-b border-slate-800/80 mb-2 shrink-0">
-            <h2 className="text-[10px] font-black uppercase tracking-widest text-white">Catalog</h2>
-            <span className="text-[9px] font-bold text-slate-400 uppercase">Stock / Asgn</span>
+        <div className="md:col-span-3 glass-panel rounded-2xl p-3 flex flex-col min-h-0">
+          <div className="flex justify-between items-center pb-2.5 border-b border-white/[0.08] mb-2.5 shrink-0">
+            <h2 className="font-display text-sm font-bold uppercase tracking-[0.1em] text-white">
+              Fleet Catalog
+            </h2>
+            <span className="text-[10px] font-mono text-slate-400 uppercase">Stock / Asgn</span>
           </div>
 
-          <div className="flex-1 overflow-y-auto space-y-1.5 pr-1">
+          <div className="flex-1 overflow-y-auto menu-scroll space-y-1.5 pr-1">
             {unitDbState.map((unit) => {
               const count = activeLoadout.fleetComposition[unit.id] || 0;
               const assigned = getAssignedCount(unit.id);
@@ -573,19 +751,56 @@ export const GarageDashboard: React.FC<GarageProps> = ({ player, onLaunchPractic
                 <div
                   key={unit.id}
                   onClick={() => setInspectedUnitId(unit.id)}
-                  className={`border rounded-lg p-2 flex justify-between items-center cursor-pointer transition-all ${isSelected ? 'bg-cyan-500/10 border-cyan-400' : 'bg-[#161922] border-slate-800 hover:border-cyan-500/50'}`}
+                  className={`border rounded-xl p-2 flex justify-between items-center gap-2 cursor-pointer transition-all ${
+                    isSelected
+                      ? 'bg-cyan-500/14 border-cyan-400/75 shadow-[0_0_16px_rgba(34,211,238,0.14)]'
+                      : 'bg-white/[0.025] border-white/[0.07] hover:border-white/20 hover:bg-white/[0.05]'
+                  }`}
                 >
-                  <div>
-                    <div className="text-[10px] font-bold text-slate-200">[{unit.weight}W] {unit.name}</div>
-                    <div className={`text-[9px] font-medium ${assigned < count ? 'text-cyan-400' : 'text-slate-400'}`}>
-                      Stock: {count} | Assigned: {assigned}
+                  <div className="flex items-center gap-2 min-w-0">
+                    <img
+                      src={getShipAssetUrl(unit.id)}
+                      alt=""
+                      className="w-7 h-7 object-contain shrink-0 opacity-90"
+                    />
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-slate-100 truncate">
+                        <span className="font-mono text-[10px] text-amber-300 mr-1">
+                          {unit.weight}W
+                        </span>
+                        {unit.name}
+                      </div>
+                      <div
+                        className={`text-[10px] font-mono ${
+                          assigned < count ? 'text-cyan-300' : 'text-slate-400'
+                        }`}
+                      >
+                        Stock: {count} · Asgn: {assigned}
+                      </div>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1 bg-[#0f1115] p-0.5 rounded border border-slate-800" onClick={(e) => e.stopPropagation()}>
-                    <button onClick={() => updateFleetQuantity(unit.id, -1)} className="w-4 h-4 bg-slate-800 hover:bg-slate-700 text-red-400 rounded flex items-center justify-center text-[10px] font-bold">-</button>
-                    <span className="w-3 text-center text-[10px] font-bold text-white">{count}</span>
-                    <button onClick={() => updateFleetQuantity(unit.id, 1)} className="w-4 h-4 bg-slate-800 hover:bg-slate-700 text-cyan-400 rounded flex items-center justify-center text-[10px] font-bold">+</button>
+                  <div
+                    className="flex items-center gap-1 glass-recessed p-0.5 rounded-lg shrink-0"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => updateFleetQuantity(unit.id, -1)}
+                      className="w-5 h-5 hover:bg-rose-500/20 text-rose-300 rounded flex items-center justify-center text-xs font-mono font-bold cursor-pointer transition"
+                    >
+                      -
+                    </button>
+                    <span className="w-4 text-center text-[11px] font-mono font-bold text-white">
+                      {count}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => updateFleetQuantity(unit.id, 1)}
+                      className="w-5 h-5 hover:bg-cyan-500/20 text-cyan-300 rounded flex items-center justify-center text-xs font-mono font-bold cursor-pointer transition"
+                    >
+                      +
+                    </button>
                   </div>
                 </div>
               );
@@ -594,26 +809,110 @@ export const GarageDashboard: React.FC<GarageProps> = ({ player, onLaunchPractic
         </div>
 
         {/* COLUMN 2: HOTKEY SQUADS (Strict Formations Grid) */}
-        <div className="md:col-span-6 bg-[#0f1115] border border-slate-800/80 rounded-xl p-2.5 flex flex-col min-h-0 shadow-xl">
-          <div className="flex justify-between items-center pb-2 border-b border-slate-800/80 mb-2 shrink-0">
-            <h2 className="text-[10px] font-black uppercase tracking-widest text-amber-400">
-              Tactical Squads — {activeTier.replace('_', ' ')} ({SQUAD_KEYS.length} Formations x {SQUAD_SLOTS.length} Slots)
+        <div className="md:col-span-6 glass-panel-elevated tactical-corners rounded-2xl p-3.5 flex flex-col min-h-0">
+          <div className="flex flex-wrap justify-between items-center gap-2 pb-2.5 border-b border-white/[0.08] mb-2.5 shrink-0">
+            <h2 className="font-display text-sm font-bold uppercase tracking-[0.12em] text-amber-300">
+              Tactical Squads — {activeTier.replace('_', ' ')}
             </h2>
+            {activeTier !== 'FLAGSHIP' ? (
+              <div className="flex items-center gap-1.5">
+                <span className="text-[9px] font-mono uppercase text-slate-400">Stance:</span>
+                {STANCE_OPTIONS.map((st) => {
+                  const bid = activeTier === 'BATTALION_1' ? 1 : 2;
+                  const active = getBattalionStance(bid) === st;
+                  return (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => updateBattalionStance(bid, st)}
+                      className={`px-2 py-0.5 rounded text-[9px] font-mono font-bold uppercase cursor-pointer transition ${
+                        active
+                          ? 'bg-amber-400 text-slate-950'
+                          : 'bg-white/[0.05] text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {st.replace('_', ' ')}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <span className="text-[10px] font-mono text-slate-400 uppercase">
+                Default Formation &amp; Doctrine · Emergent Overrides Active
+              </span>
+            )}
           </div>
 
-          <div className="flex-1 grid grid-rows-4 gap-2 min-h-0">
+          <div className="flex-1 grid grid-rows-4 gap-2.5 min-h-0">
             {SQUAD_KEYS.map((sqKey, sqIdx) => {
               const sqList = activeLoadout[sqKey];
               const leaderIdx = activeLoadout.squadLeaders?.[sqKey];
+              const tac = getSquadTactical(sqIdx);
 
               return (
-                <div key={sqKey} className="bg-[#161922] border border-slate-800 rounded-lg p-2 flex flex-col justify-between min-h-0">
-                  <div className="flex justify-between items-center mb-1">
-                    <span className="text-[9px] font-black uppercase tracking-widest text-amber-400">Formation [{sqIdx + 1}]</span>
-                    <span className="text-[9px] font-bold text-slate-400 uppercase">{sqList.length} / {SQUAD_SLOTS.length} Slots</span>
+                <div
+                  key={sqKey}
+                  className="glass-recessed rounded-xl p-2.5 flex flex-col justify-between min-h-0"
+                >
+                  <div className="flex flex-wrap justify-between items-center gap-1.5 mb-1.5">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[10px] font-mono font-bold uppercase tracking-[0.14em] text-amber-300">
+                        Squad [{sqIdx + 1}]
+                      </span>
+                      <span className="text-[9px] font-mono text-slate-400 uppercase">
+                        {sqList.length}/{SQUAD_SLOTS.length}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        value={tac.defaultFormation}
+                        onChange={(e) =>
+                          updateSquadTactical(sqIdx, {
+                            defaultFormation: e.target.value as SquadFormationType,
+                          })
+                        }
+                        title="Default Formation Geometry"
+                        className="bg-[#090f1d] border border-white/15 rounded px-1.5 py-0.5 text-[9px] font-mono font-bold text-cyan-300 uppercase focus:outline-none focus:border-cyan-400 cursor-pointer"
+                      >
+                        {FORMATION_OPTIONS.map((f) => (
+                          <option key={f} value={f}>
+                            {f.replace('_', ' ')}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        value={tac.defaultDoctrine}
+                        onChange={(e) =>
+                          updateSquadTactical(sqIdx, {
+                            defaultDoctrine: e.target.value as SquadDoctrineType,
+                          })
+                        }
+                        title="Default Tactical Doctrine"
+                        className="bg-[#090f1d] border border-white/15 rounded px-1.5 py-0.5 text-[9px] font-mono font-bold text-amber-300 uppercase focus:outline-none focus:border-amber-400 cursor-pointer"
+                      >
+                        {DOCTRINE_OPTIONS.map((d) => (
+                          <option key={d} value={d}>
+                            {d}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        value={tac.battalionId}
+                        onChange={(e) =>
+                          updateSquadTactical(sqIdx, { battalionId: Number(e.target.value) })
+                        }
+                        title="Assigned Command Bay"
+                        className="bg-[#090f1d] border border-white/15 rounded px-1.5 py-0.5 text-[9px] font-mono text-slate-300 uppercase focus:outline-none focus:border-sky-400 cursor-pointer"
+                      >
+                        <option value={0}>Flagship Bay</option>
+                        <option value={1}>Battalion 1</option>
+                        <option value={2}>Battalion 2</option>
+                      </select>
+                    </div>
                   </div>
 
-                  <div className="grid grid-cols-5 gap-1.5 flex-1 min-h-0">
+                  <div className="grid grid-cols-5 gap-2 flex-1 min-h-0">
                     {SQUAD_SLOTS.map((slotIdx) => {
                       const unitId = sqList[slotIdx];
                       const unitObj = unitId ? unitDbState.find((u) => u.id === unitId) : null;
@@ -624,16 +923,30 @@ export const GarageDashboard: React.FC<GarageProps> = ({ player, onLaunchPractic
                           <div
                             key={slotIdx}
                             onClick={() => setPickerState({ squadKey: sqKey, slotIdx })}
-                            className={`border rounded-md p-1.5 flex flex-col justify-between shadow-sm cursor-pointer transition-all ${
-                              isLeader ? 'bg-amber-500/10 border-amber-400' : 'bg-cyan-500/10 border-cyan-400/80'
+                            className={`border rounded-lg p-1.5 flex flex-col justify-between cursor-pointer transition-all ${
+                              isLeader
+                                ? 'bg-amber-500/14 border-amber-400/75 shadow-[0_0_14px_rgba(251,191,36,0.16)]'
+                                : 'bg-cyan-500/10 border-cyan-400/45 hover:border-cyan-300'
                             }`}
                           >
-                            <div className="flex justify-between items-center">
-                              <span className={`text-[9px] font-black truncate ${isLeader ? 'text-amber-400' : 'text-cyan-400'}`}>{unitObj.shortName}</span>
+                            <div className="flex justify-between items-center gap-1">
+                              <span
+                                className={`text-[10px] font-semibold truncate ${
+                                  isLeader ? 'text-amber-300' : 'text-cyan-200'
+                                }`}
+                              >
+                                {unitObj.shortName}
+                              </span>
                               <button
-                                onClick={(e) => { e.stopPropagation(); toggleSquadLeader(sqKey, slotIdx); }}
-                                className={`text-[8px] font-bold px-1 rounded transition-all ${
-                                  isLeader ? 'bg-amber-400 text-slate-950' : 'bg-slate-800 text-slate-400 hover:text-amber-400'
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggleSquadLeader(sqKey, slotIdx);
+                                }}
+                                className={`text-[8px] font-mono font-bold px-1 rounded transition-all cursor-pointer ${
+                                  isLeader
+                                    ? 'bg-amber-400 text-slate-950'
+                                    : 'bg-white/[0.06] text-slate-400 hover:text-amber-300'
                                 }`}
                                 title="Set Squad Leader"
                               >
@@ -641,11 +954,15 @@ export const GarageDashboard: React.FC<GarageProps> = ({ player, onLaunchPractic
                               </button>
                             </div>
 
-                            <div className="flex justify-between items-center text-[8px] text-slate-400 font-bold">
-                              <span>[{unitObj.weight}W]</span>
+                            <div className="flex justify-between items-center text-[9px] font-mono text-slate-400">
+                              <span>{unitObj.weight}W</span>
                               <button
-                                onClick={(e) => { e.stopPropagation(); removeUnitFromSlot(sqKey, slotIdx); }}
-                                className="text-red-400 hover:text-red-300 font-bold"
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  removeUnitFromSlot(sqKey, slotIdx);
+                                }}
+                                className="text-rose-400 hover:text-rose-200 font-bold cursor-pointer"
                               >
                                 ✕
                               </button>
@@ -658,7 +975,7 @@ export const GarageDashboard: React.FC<GarageProps> = ({ player, onLaunchPractic
                         <div
                           key={slotIdx}
                           onClick={() => setPickerState({ squadKey: sqKey, slotIdx })}
-                          className="bg-[#0f1115] border border-dashed border-slate-800 rounded-md flex items-center justify-center text-[9px] text-slate-500 font-bold hover:border-cyan-500 hover:text-cyan-400 cursor-pointer"
+                          className="bg-white/[0.02] border border-dashed border-white/[0.1] rounded-lg flex items-center justify-center text-[10px] font-mono text-slate-500 hover:border-cyan-400/60 hover:text-cyan-300 hover:bg-cyan-500/[0.06] cursor-pointer transition"
                         >
                           + Empty
                         </div>
@@ -670,186 +987,234 @@ export const GarageDashboard: React.FC<GarageProps> = ({ player, onLaunchPractic
             })}
           </div>
 
-          {statusMsg && <div className="text-cyan-400 text-[10px] text-center my-1">{statusMsg}</div>}
+          {statusMsg && (
+            <div className="text-emerald-300 font-mono text-[11px] text-center mt-2">
+              {statusMsg}
+            </div>
+          )}
 
-          <button
-            disabled={isOverCapacity || totalWeight === 0}
-            onClick={() => onLaunchPractice(activeLoadout)}
-            className={`w-full mt-2 font-black py-2 rounded-lg text-[10px] uppercase tracking-widest transition-all shadow-lg shrink-0 ${
-              isOverCapacity || totalWeight === 0 ? 'bg-slate-800 text-slate-500 cursor-not-allowed' : 'bg-cyan-400 hover:bg-cyan-300 text-slate-950'
-            }`}
-          >
-            {isOverCapacity ? 'OVER CAPACITY' : totalWeight === 0 ? 'REQUISITION FLEET FIRST' : 'INITIALIZE PRACTICE MATCH'}
-          </button>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-3 shrink-0">
+            {onLaunchBasicMatch && (
+              <button
+                type="button"
+                disabled={isOverCapacity || totalWeight === 0}
+                onClick={async () => {
+                  await saveCurrentLoadout();
+                  onLaunchBasicMatch({ ...activeLoadout, tacticalConfig: buildSynchronizedTacticalConfig() });
+                }}
+                className={`w-full font-display font-bold py-2.5 rounded-xl text-sm uppercase tracking-[0.12em] inline-flex items-center justify-center gap-2 transition-all ${
+                  isOverCapacity || totalWeight === 0
+                    ? 'bg-white/[0.05] text-slate-500 border border-white/10 cursor-not-allowed'
+                    : 'bg-gradient-to-r from-emerald-400 to-cyan-400 hover:from-emerald-300 hover:to-cyan-300 text-slate-950 shadow-[0_8px_24px_rgba(52,211,153,0.28)] cursor-pointer'
+                }`}
+              >
+                <span>{isOverCapacity ? 'Over 100W Cap' : 'Launch 100W Basic Match'}</span>
+                {!isOverCapacity && totalWeight > 0 && <IconArrowRight size={15} />}
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={isOverCapacity || totalWeight === 0}
+              onClick={() => onLaunchPractice(activeLoadout)}
+              className={`w-full font-display font-bold py-2.5 rounded-xl text-sm uppercase tracking-[0.12em] inline-flex items-center justify-center gap-2 transition-all ${
+                !onLaunchBasicMatch ? 'sm:col-span-2 ' : ''
+              }${
+                isOverCapacity || totalWeight === 0
+                  ? 'bg-white/[0.05] text-slate-500 border border-white/10 cursor-not-allowed'
+                  : 'bg-gradient-to-r from-cyan-400 to-sky-400 hover:from-cyan-300 hover:to-sky-300 text-slate-950 shadow-[0_8px_24px_rgba(34,211,238,0.28)] cursor-pointer'
+              }`}
+            >
+              <span>
+                {isOverCapacity
+                  ? 'Over Capacity'
+                  : totalWeight === 0
+                  ? 'Requisition Fleet First'
+                  : 'Sandbox Practice'}
+              </span>
+              {!isOverCapacity && totalWeight > 0 && <IconArrowRight size={15} />}
+            </button>
+          </div>
         </div>
 
         {/* COLUMN 3: COMPREHENSIVE TELEMETRY INSPECTOR */}
-        <div className="md:col-span-3 bg-[#0f1115] border border-slate-800/80 rounded-xl p-2.5 flex flex-col min-h-0 shadow-xl">
-          <div className="flex justify-between items-center pb-2 border-b border-slate-800/80 mb-2 shrink-0">
-            <h2 className="text-[10px] font-black uppercase tracking-widest text-white">Telemetry & DB Specs</h2>
+        <div className="md:col-span-3 glass-panel rounded-2xl p-3 flex flex-col min-h-0">
+          <div className="flex justify-between items-center pb-2.5 border-b border-white/[0.08] mb-2.5 shrink-0">
+            <h2 className="font-display text-sm font-bold uppercase tracking-[0.1em] text-white">
+              Telemetry &amp; DB Specs
+            </h2>
+            <span className="text-[9px] font-mono text-emerald-300 uppercase">PGSQL</span>
           </div>
 
-          <div className="flex flex-col flex-1 min-h-0 space-y-2 overflow-y-auto pr-1">
-
-            {/* SQUARED ASSET PREVIEW WINDOW */}
-            <div className="bg-[#161922] border border-slate-800 rounded-lg aspect-square w-full flex flex-col items-center justify-center relative shrink-0 p-3 shadow-inner">
+          <div className="flex flex-col flex-1 min-h-0 space-y-2.5 overflow-y-auto menu-scroll pr-1">
+            {/* HOLOGRAPHIC SHIP PREVIEW PEDESTAL */}
+            <div className="glass-recessed rounded-xl aspect-[16/11] w-full flex flex-col items-center justify-center relative shrink-0 p-3 overflow-hidden">
+              <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_center,rgba(34,211,238,0.16),transparent_68%)]" />
+              <div className="pointer-events-none absolute w-28 h-28 rounded-full border border-cyan-400/20" />
+              <div className="pointer-events-none absolute w-40 h-40 rounded-full border border-dashed border-white/[0.07]" />
               <img
-                src={new URL(`../assets/${ASSET_FILENAME_MAP[inspectedUnit.id] || 'viper.png'}`, import.meta.url).href}
+                src={getShipAssetUrl(inspectedUnit.id)}
                 alt={inspectedUnit.name}
-                className="max-h-[90px] max-w-[110px] object-contain drop-shadow-[0_0_10px_rgba(34,211,238,0.5)]"
+                className="relative z-10 max-h-[84px] max-w-[110px] object-contain drop-shadow-[0_0_16px_rgba(34,211,238,0.55)]"
                 style={{ transform: PREVIEW_ROTATION_CSS[inspectedUnit.id] || 'rotate(0deg)' }}
               />
-              <span className="text-cyan-400 font-black text-xs tracking-wider uppercase mt-3 drop-shadow-[0_0_8px_rgba(34,211,238,0.5)]">
-                [{inspectedUnit.name}]
+              <span className="relative z-10 font-display text-sm font-bold tracking-[0.12em] uppercase text-cyan-200 mt-3">
+                {inspectedUnit.name}
               </span>
             </div>
 
             {/* Comprehensive Specs Grid */}
             <div className="grid grid-cols-2 gap-1.5 shrink-0">
-              <div className="bg-[#161922] border border-slate-800 rounded-lg p-1.5">
-                <div className="text-[8px] font-bold text-slate-500 uppercase">Weight Class</div>
-                <div className="text-[10px] font-black text-white">{inspectedUnit.weight} SLOTS</div>
+              <div className="glass-recessed rounded-lg p-2">
+                <div className="text-[9px] font-mono text-slate-500 uppercase">Weight Class</div>
+                <div className="text-[11px] font-mono font-bold text-white">{inspectedUnit.weight} SLOTS</div>
               </div>
-              <div className="bg-[#161922] border border-slate-800 rounded-lg p-1.5">
-                <div className="text-[8px] font-bold text-slate-500 uppercase">Speed</div>
-                <div className="text-[10px] font-black text-white">{inspectedUnit.speed}</div>
+              <div className="glass-recessed rounded-lg p-2">
+                <div className="text-[9px] font-mono text-slate-500 uppercase">Speed</div>
+                <div className="text-[11px] font-mono font-bold text-white">{inspectedUnit.speed}</div>
               </div>
-              <div className="bg-[#161922] border border-slate-800 rounded-lg p-1.5">
-                <div className="text-[8px] font-bold text-slate-500 uppercase">Strafing Speed</div>
-                <div className="text-[10px] font-black text-white">{inspectedUnit.strafingSpeed}</div>
+              <div className="glass-recessed rounded-lg p-2">
+                <div className="text-[9px] font-mono text-slate-500 uppercase">Strafing Speed</div>
+                <div className="text-[11px] font-mono font-bold text-white">{inspectedUnit.strafingSpeed}</div>
               </div>
-              <div className="bg-[#161922] border border-slate-800 rounded-lg p-1.5">
-                <div className="text-[8px] font-bold text-slate-500 uppercase">Turn Rate</div>
-                <div className="text-[10px] font-black text-white">{inspectedUnit.turnRate}</div>
+              <div className="glass-recessed rounded-lg p-2">
+                <div className="text-[9px] font-mono text-slate-500 uppercase">Turn Rate</div>
+                <div className="text-[11px] font-mono font-bold text-white">{inspectedUnit.turnRate}</div>
               </div>
-              <div className="bg-[#161922] border border-slate-800 rounded-lg p-1.5">
-                <div className="text-[8px] font-bold text-slate-500 uppercase">Angular Velocity</div>
-                <div className="text-[10px] font-black text-white">{inspectedUnit.angularVelocity}</div>
+              <div className="glass-recessed rounded-lg p-2">
+                <div className="text-[9px] font-mono text-slate-500 uppercase">Angular Vel</div>
+                <div className="text-[11px] font-mono font-bold text-white">{inspectedUnit.angularVelocity}</div>
               </div>
-              <div className="bg-[#161922] border border-slate-800 rounded-lg p-1.5">
-                <div className="text-[8px] font-bold text-slate-500 uppercase">Accel Curve</div>
-                <div className="text-[10px] font-black text-white">{inspectedUnit.accelerationCurve}</div>
+              <div className="glass-recessed rounded-lg p-2">
+                <div className="text-[9px] font-mono text-slate-500 uppercase">Accel Curve</div>
+                <div className="text-[11px] font-mono font-bold text-white">{inspectedUnit.accelerationCurve}</div>
               </div>
-              <div className="bg-[#161922] border border-slate-800 rounded-lg p-1.5">
-                <div className="text-[8px] font-bold text-slate-500 uppercase">Shield Base</div>
-                <div className="text-[10px] font-black text-cyan-400">{inspectedUnit.shields} / QUAD</div>
+              <div className="glass-recessed rounded-lg p-2">
+                <div className="text-[9px] font-mono text-slate-500 uppercase">Shield Base</div>
+                <div className="text-[11px] font-mono font-bold text-cyan-300">{inspectedUnit.shields} / QUAD</div>
               </div>
-              <div className="bg-[#161922] border border-slate-800 rounded-lg p-1.5">
-                <div className="text-[8px] font-bold text-slate-500 uppercase">Shield Regen</div>
-                <div className="text-[10px] font-black text-cyan-400">{inspectedUnit.shieldRegenRate}</div>
+              <div className="glass-recessed rounded-lg p-2">
+                <div className="text-[9px] font-mono text-slate-500 uppercase">Shield Regen</div>
+                <div className="text-[11px] font-mono font-bold text-cyan-300">{inspectedUnit.shieldRegenRate}</div>
               </div>
-              <div className="bg-[#161922] border border-slate-800 rounded-lg p-1.5">
-                <div className="text-[8px] font-bold text-slate-500 uppercase">Hull Base</div>
-                <div className="text-[10px] font-black text-red-400">{inspectedUnit.hull} / QUAD</div>
+              <div className="glass-recessed rounded-lg p-2">
+                <div className="text-[9px] font-mono text-slate-500 uppercase">Hull Base</div>
+                <div className="text-[11px] font-mono font-bold text-rose-300">{inspectedUnit.hull} / QUAD</div>
               </div>
-              <div className="bg-[#161922] border border-slate-800 rounded-lg p-1.5">
-                <div className="text-[8px] font-bold text-slate-500 uppercase">Armor Mitigation</div>
-                <div className="text-[10px] font-black text-red-400">{inspectedUnit.armorMitigation}</div>
+              <div className="glass-recessed rounded-lg p-2">
+                <div className="text-[9px] font-mono text-slate-500 uppercase">Armor Mitig.</div>
+                <div className="text-[11px] font-mono font-bold text-rose-300">{inspectedUnit.armorMitigation}</div>
               </div>
-              <div className="bg-[#161922] border border-slate-800 rounded-lg p-1.5">
-                <div className="text-[8px] font-bold text-slate-500 uppercase">DPS Output</div>
-                <div className="text-[10px] font-black text-amber-400">{inspectedUnit.dps}</div>
+              <div className="glass-recessed rounded-lg p-2">
+                <div className="text-[9px] font-mono text-slate-500 uppercase">DPS Output</div>
+                <div className="text-[11px] font-mono font-bold text-amber-300">{inspectedUnit.dps}</div>
               </div>
-              <div className="bg-[#161922] border border-slate-800 rounded-lg p-1.5">
-                <div className="text-[8px] font-bold text-slate-500 uppercase">Max Cooldown</div>
-                <div className="text-[10px] font-black text-amber-400">{inspectedUnit.maxCooldown}</div>
+              <div className="glass-recessed rounded-lg p-2">
+                <div className="text-[9px] font-mono text-slate-500 uppercase">Max Cooldown</div>
+                <div className="text-[11px] font-mono font-bold text-amber-300">{inspectedUnit.maxCooldown}</div>
               </div>
-              <div className="bg-[#161922] border border-slate-800 rounded-lg p-1.5">
-                <div className="text-[8px] font-bold text-slate-500 uppercase">Proj Range</div>
-                <div className="text-[10px] font-black text-amber-400">{inspectedUnit.projectileRange}</div>
+              <div className="glass-recessed rounded-lg p-2">
+                <div className="text-[9px] font-mono text-slate-500 uppercase">Proj Range</div>
+                <div className="text-[11px] font-mono font-bold text-amber-300">{inspectedUnit.projectileRange}</div>
               </div>
-              <div className="bg-[#161922] border border-slate-800 rounded-lg p-1.5">
-                <div className="text-[8px] font-bold text-slate-500 uppercase">Proj Speed</div>
-                <div className="text-[10px] font-black text-amber-400">{inspectedUnit.projectileSpeed}</div>
+              <div className="glass-recessed rounded-lg p-2">
+                <div className="text-[9px] font-mono text-slate-500 uppercase">Proj Speed</div>
+                <div className="text-[11px] font-mono font-bold text-amber-300">{inspectedUnit.projectileSpeed}</div>
               </div>
-              <div className="bg-[#161922] border border-slate-800 rounded-lg p-1.5">
-                <div className="text-[8px] font-bold text-slate-500 uppercase">Optimal Range</div>
-                <div className="text-[10px] font-black text-amber-400">{inspectedUnit.optimalRange}</div>
+              <div className="glass-recessed rounded-lg p-2">
+                <div className="text-[9px] font-mono text-slate-500 uppercase">Optimal Range</div>
+                <div className="text-[11px] font-mono font-bold text-amber-300">{inspectedUnit.optimalRange}</div>
               </div>
-              <div className="bg-[#161922] border border-slate-800 rounded-lg p-1.5">
-                <div className="text-[8px] font-bold text-slate-500 uppercase">Max Range</div>
-                <div className="text-[10px] font-black text-amber-400">{inspectedUnit.maxRange}</div>
+              <div className="glass-recessed rounded-lg p-2">
+                <div className="text-[9px] font-mono text-slate-500 uppercase">Max Range</div>
+                <div className="text-[11px] font-mono font-bold text-amber-300">{inspectedUnit.maxRange}</div>
               </div>
-              <div className="bg-[#161922] border border-slate-800 rounded-lg p-1.5">
-                <div className="text-[8px] font-bold text-slate-500 uppercase">Engagement Cap</div>
-                <div className="text-[10px] font-black text-amber-400">{inspectedUnit.engagementRangeCap}</div>
+              <div className="glass-recessed rounded-lg p-2">
+                <div className="text-[9px] font-mono text-slate-500 uppercase">Engage Cap</div>
+                <div className="text-[11px] font-mono font-bold text-amber-300">{inspectedUnit.engagementRangeCap}</div>
               </div>
-              <div className="bg-[#161922] border border-slate-800 rounded-lg p-1.5">
-                <div className="text-[8px] font-bold text-slate-500 uppercase">Vision Range</div>
-                <div className="text-[10px] font-black text-cyan-300">{inspectedUnit.visionRange}</div>
+              <div className="glass-recessed rounded-lg p-2">
+                <div className="text-[9px] font-mono text-slate-500 uppercase">Vision Range</div>
+                <div className="text-[11px] font-mono font-bold text-sky-300">{inspectedUnit.visionRange}</div>
               </div>
-              <div className="bg-[#161922] border border-slate-800 rounded-lg p-1.5">
-                <div className="text-[8px] font-bold text-slate-500 uppercase">Sensor Range</div>
-                <div className="text-[10px] font-black text-cyan-300">{inspectedUnit.sensorRange}</div>
+              <div className="glass-recessed rounded-lg p-2">
+                <div className="text-[9px] font-mono text-slate-500 uppercase">Sensor Range</div>
+                <div className="text-[11px] font-mono font-bold text-sky-300">{inspectedUnit.sensorRange}</div>
               </div>
-              <div className="bg-[#161922] border border-slate-800 rounded-lg p-1.5">
-                <div className="text-[8px] font-bold text-slate-500 uppercase">Aggro Range</div>
-                <div className="text-[10px] font-black text-cyan-300">{inspectedUnit.aggroRange}</div>
+              <div className="glass-recessed rounded-lg p-2">
+                <div className="text-[9px] font-mono text-slate-500 uppercase">Aggro Range</div>
+                <div className="text-[11px] font-mono font-bold text-sky-300">{inspectedUnit.aggroRange}</div>
               </div>
-              <div className="bg-[#161922] border border-slate-800 rounded-lg p-1.5">
-                <div className="text-[8px] font-bold text-slate-500 uppercase">Retreat Threshold</div>
-                <div className="text-[10px] font-black text-purple-400">{inspectedUnit.retreatMoraleThreshold}</div>
+              <div className="glass-recessed rounded-lg p-2">
+                <div className="text-[9px] font-mono text-slate-500 uppercase">Retreat Thresh</div>
+                <div className="text-[11px] font-mono font-bold text-purple-300">{inspectedUnit.retreatMoraleThreshold}</div>
               </div>
-              <div className="bg-[#161922] border border-slate-800 rounded-lg p-1.5">
-                <div className="text-[8px] font-bold text-slate-500 uppercase">Squad Leash</div>
-                <div className="text-[10px] font-black text-purple-400">{inspectedUnit.squadCohesionLeashRange}</div>
+              <div className="glass-recessed rounded-lg p-2">
+                <div className="text-[9px] font-mono text-slate-500 uppercase">Squad Leash</div>
+                <div className="text-[11px] font-mono font-bold text-purple-300">{inspectedUnit.squadCohesionLeashRange}</div>
               </div>
-              <div className="bg-[#161922] border border-slate-800 rounded-lg p-1.5">
-                <div className="text-[8px] font-bold text-slate-500 uppercase">Thermal Capacity</div>
-                <div className="text-[10px] font-black text-red-300">{inspectedUnit.maxThermalCapacity}</div>
+              <div className="glass-recessed rounded-lg p-2">
+                <div className="text-[9px] font-mono text-slate-500 uppercase">Thermal Cap</div>
+                <div className="text-[11px] font-mono font-bold text-rose-300">{inspectedUnit.maxThermalCapacity}</div>
               </div>
-              <div className="bg-[#161922] border border-slate-800 rounded-lg p-1.5">
-                <div className="text-[8px] font-bold text-slate-500 uppercase">Lateral Thrust</div>
-                <div className="text-[10px] font-black text-white">{inspectedUnit.lateralThrustPower}</div>
+              <div className="glass-recessed rounded-lg p-2">
+                <div className="text-[9px] font-mono text-slate-500 uppercase">Lateral Thrust</div>
+                <div className="text-[11px] font-mono font-bold text-white">{inspectedUnit.lateralThrustPower}</div>
               </div>
-              <div className="bg-[#161922] border border-slate-800 rounded-lg p-1.5">
-                <div className="text-[8px] font-bold text-slate-500 uppercase">Reverse Thrust</div>
-                <div className="text-[10px] font-black text-white">{inspectedUnit.reverseThrustPower}</div>
+              <div className="glass-recessed rounded-lg p-2">
+                <div className="text-[9px] font-mono text-slate-500 uppercase">Reverse Thrust</div>
+                <div className="text-[11px] font-mono font-bold text-white">{inspectedUnit.reverseThrustPower}</div>
               </div>
-              <div className="bg-[#161922] border border-slate-800 rounded-lg p-1.5">
-                <div className="text-[8px] font-bold text-slate-500 uppercase">Drift Coeff</div>
-                <div className="text-[10px] font-black text-white">{inspectedUnit.driftCoefficient}</div>
+              <div className="glass-recessed rounded-lg p-2">
+                <div className="text-[9px] font-mono text-slate-500 uppercase">Drift Coeff</div>
+                <div className="text-[11px] font-mono font-bold text-white">{inspectedUnit.driftCoefficient}</div>
               </div>
-              <div className="bg-[#161922] border border-slate-800 rounded-lg p-1.5">
-                <div className="text-[8px] font-bold text-slate-500 uppercase">Ammo Capacity</div>
-                <div className="text-[10px] font-black text-amber-300">{inspectedUnit.ammoCapacity}</div>
+              <div className="glass-recessed rounded-lg p-2 col-span-2">
+                <div className="text-[9px] font-mono text-slate-500 uppercase">Ammo Capacity</div>
+                <div className="text-[11px] font-mono font-bold text-amber-300">{inspectedUnit.ammoCapacity}</div>
               </div>
             </div>
 
             {/* Doctrine Description */}
-            <div className="bg-[#161922] border border-slate-800 rounded-lg p-2 shrink-0">
-              <span className="text-[9px] font-black uppercase tracking-wider text-amber-400 block mb-0.5">Tactical Doctrine</span>
-              <p className="text-[9px] text-slate-400 leading-tight font-medium">{inspectedUnit.doctrine}</p>
+            <div className="glass-recessed rounded-xl p-3 shrink-0">
+              <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-amber-300 block mb-1">
+                Tactical Doctrine
+              </span>
+              <p className="text-[11px] text-slate-300 leading-relaxed">{inspectedUnit.doctrine}</p>
             </div>
-
           </div>
         </div>
-
       </div>
 
       {/* UNIT SELECTOR MODAL */}
       {pickerState && (
         <div
           onClick={() => setPickerState(null)}
-          className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex justify-center items-center p-4"
+          className="fixed inset-0 bg-[#03060d]/80 backdrop-blur-md z-50 flex justify-center items-center p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm bg-[#0f1115] border border-cyan-400 rounded-xl p-4 flex flex-col gap-3 shadow-2xl"
+            className="w-full max-w-sm glass-panel-elevated tactical-corners rounded-2xl p-5 flex flex-col gap-3 animate-menu-in"
           >
-            <div className="flex justify-between items-center border-b border-slate-800 pb-2">
-              <span className="text-xs font-black text-cyan-400 uppercase tracking-wider">
-                Select Unit for Squad [{pickerState.squadKey.replace('squad', '')}]
+            <div className="flex justify-between items-center border-b border-white/[0.08] pb-2.5">
+              <span className="font-display text-base font-bold text-cyan-300 uppercase tracking-[0.1em]">
+                Assign Unit — Squad [{pickerState.squadKey.replace('squad', '')}]
               </span>
-              <button onClick={() => setPickerState(null)} className="text-red-400 font-bold hover:text-red-300">✕</button>
+              <button
+                type="button"
+                onClick={() => setPickerState(null)}
+                className="p-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.12] text-slate-300 cursor-pointer"
+              >
+                <IconClose size={14} />
+              </button>
             </div>
 
-            <div className="overflow-y-auto max-h-60 space-y-2 pr-1">
+            <div className="overflow-y-auto menu-scroll max-h-64 space-y-2 pr-1">
               {Object.entries(activeLoadout.fleetComposition).map(([uId, reqCount]) => {
                 const assigned = getAssignedCount(uId);
                 const unassignedStock = reqCount - assigned;
 
-                const isCurrentlyAssignedHere = activeLoadout[pickerState.squadKey][pickerState.slotIdx] === uId;
+                const isCurrentlyAssignedHere =
+                  activeLoadout[pickerState.squadKey][pickerState.slotIdx] === uId;
                 if (unassignedStock <= 0 && !isCurrentlyAssignedHere) return null;
 
                 const u = unitDbState.find((x) => x.id === uId);
@@ -858,17 +1223,25 @@ export const GarageDashboard: React.FC<GarageProps> = ({ player, onLaunchPractic
                 return (
                   <button
                     key={uId}
+                    type="button"
                     onClick={() => assignUnitToSlot(pickerState.squadKey, pickerState.slotIdx, uId)}
-                    className="w-full bg-[#161922] border border-slate-800 hover:border-cyan-400 rounded-lg p-2 flex justify-between items-center text-left transition-all"
+                    className="w-full bg-white/[0.03] border border-white/[0.08] hover:border-cyan-400/60 hover:bg-cyan-500/10 rounded-xl p-2.5 flex justify-between items-center text-left transition-all cursor-pointer"
                   >
-                    <span className="text-xs font-bold text-white">{u.name}</span>
-                    <span className="text-[10px] text-cyan-400 font-bold">Avail: {unassignedStock + (isCurrentlyAssignedHere ? 1 : 0)}</span>
+                    <div className="flex items-center gap-2.5">
+                      <img src={getShipAssetUrl(u.id)} alt="" className="w-6 h-6 object-contain" />
+                      <span className="text-xs font-semibold text-white">{u.name}</span>
+                    </div>
+                    <span className="text-[10px] font-mono text-cyan-300 font-bold">
+                      Avail: {unassignedStock + (isCurrentlyAssignedHere ? 1 : 0)}
+                    </span>
                   </button>
                 );
               })}
 
-              {Object.entries(activeLoadout.fleetComposition).every(([uId, reqCount]) => reqCount - getAssignedCount(uId) <= 0) && (
-                <div className="text-red-400 text-xs text-center py-4">
+              {Object.entries(activeLoadout.fleetComposition).every(
+                ([uId, reqCount]) => reqCount - getAssignedCount(uId) <= 0
+              ) && (
+                <div className="text-rose-300 text-xs text-center py-5 leading-relaxed">
                   No unassigned units available in Catalog. Increase stock on the left panel first.
                 </div>
               )}
@@ -876,7 +1249,6 @@ export const GarageDashboard: React.FC<GarageProps> = ({ player, onLaunchPractic
           </div>
         </div>
       )}
-
     </div>
   );
 };

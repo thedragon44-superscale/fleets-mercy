@@ -43,7 +43,6 @@ type Codec struct {
 	builder        *flatbuffers.Builder
 	unitOffsets    []flatbuffers.UOffsetT
 	projOffsets    []flatbuffers.UOffsetT
-	rockOffsets    []flatbuffers.UOffsetT
 	envObjOffsets  []flatbuffers.UOffsetT
 	envCompOffsets []flatbuffers.UOffsetT
 	cryoOffsets    []flatbuffers.UOffsetT
@@ -56,7 +55,6 @@ func NewCodec() *Codec {
 		builder:        flatbuffers.NewBuilder(12288),
 		unitOffsets:    make([]flatbuffers.UOffsetT, 0, 64),
 		projOffsets:    make([]flatbuffers.UOffsetT, 0, 128),
-		rockOffsets:    make([]flatbuffers.UOffsetT, 0, 48),
 		envObjOffsets:  make([]flatbuffers.UOffsetT, 0, 16),
 		envCompOffsets: make([]flatbuffers.UOffsetT, 0, 16),
 		cryoOffsets:    make([]flatbuffers.UOffsetT, 0, 16),
@@ -136,6 +134,9 @@ func (c *Codec) EncodeServerState(snap ServerStateSnapshot) []byte {
 		SpacePirates.SPUnitAddCargoRatio(b, cargoRatio)
 		SpacePirates.SPUnitAddCurrentBountyCents(b, bountyCents)
 		SpacePirates.SPUnitAddIsStealthed(b, u.IsStealthed)
+		SpacePirates.SPUnitAddIsBoss(b, u.IsBoss)
+		SpacePirates.SPUnitAddIsHarvester(b, u.IsHarvester)
+		SpacePirates.SPUnitAddShieldBase(b, float32(u.ShieldBase))
 		c.unitOffsets = append(c.unitOffsets, SpacePirates.SPUnitEnd(b))
 	}
 
@@ -173,8 +174,7 @@ func (c *Codec) EncodeServerState(snap ServerStateSnapshot) []byte {
 	}
 	projectilesVec := b.EndVector(len(c.projOffsets))
 
-	// 3. Universal EnvObjects (plus legacy SPAsteroidNode projection) & 4. Cryo Clouds
-	c.rockOffsets = c.rockOffsets[:0]
+	// 3. Universal EnvObjects & 4. Cryo Clouds
 	c.envObjOffsets = c.envObjOffsets[:0]
 	c.cryoOffsets = c.cryoOffsets[:0]
 	var arenaW, arenaH float32
@@ -205,18 +205,6 @@ func (c *Codec) EncodeServerState(snap ServerStateSnapshot) []byte {
 				SpacePirates.SPEnvComponentAddResourceType(b, SpacePirates.ResourceType(comp.ResourceEnumCode))
 				SpacePirates.SPEnvComponentAddColorHex(b, colorOff)
 				c.envCompOffsets = append(c.envCompOffsets, SpacePirates.SPEnvComponentEnd(b))
-
-				if obj.ObjectType == "asteroid_cluster" {
-					SpacePirates.SPAsteroidNodeStart(b)
-					SpacePirates.SPAsteroidNodeAddId(b, comp.ID)
-					SpacePirates.SPAsteroidNodeAddClusterId(b, obj.ID)
-					SpacePirates.SPAsteroidNodeAddPos(b, SpacePirates.CreateVec2(b, float32(comp.Pos.X), float32(comp.Pos.Y)))
-					SpacePirates.SPAsteroidNodeAddVel(b, SpacePirates.CreateVec2(b, float32(comp.Vel.X), float32(comp.Vel.Y)))
-					SpacePirates.SPAsteroidNodeAddRadius(b, float32(comp.Radius))
-					SpacePirates.SPAsteroidNodeAddIsNode(b, comp.IsNode)
-					SpacePirates.SPAsteroidNodeAddResourceType(b, SpacePirates.ResourceType(comp.ResourceEnumCode))
-					c.rockOffsets = append(c.rockOffsets, SpacePirates.SPAsteroidNodeEnd(b))
-				}
 			}
 
 			SpacePirates.SPEnvObjectStartComponentsVector(b, len(c.envCompOffsets))
@@ -256,12 +244,6 @@ func (c *Codec) EncodeServerState(snap ServerStateSnapshot) []byte {
 			c.cryoOffsets = append(c.cryoOffsets, SpacePirates.SPCryoCloudEnd(b))
 		}
 	}
-
-	SpacePirates.SPServerStateStartAsteroidsVector(b, len(c.rockOffsets))
-	for i := len(c.rockOffsets) - 1; i >= 0; i-- {
-		b.PrependUOffsetT(c.rockOffsets[i])
-	}
-	asteroidsVec := b.EndVector(len(c.rockOffsets))
 
 	SpacePirates.SPServerStateStartEnvObjectsVector(b, len(c.envObjOffsets))
 	for i := len(c.envObjOffsets) - 1; i >= 0; i-- {
@@ -329,7 +311,6 @@ func (c *Codec) EncodeServerState(snap ServerStateSnapshot) []byte {
 	SpacePirates.SPServerStateAddArenaHeight(b, arenaH)
 	SpacePirates.SPServerStateAddUnits(b, unitsVec)
 	SpacePirates.SPServerStateAddProjectiles(b, projectilesVec)
-	SpacePirates.SPServerStateAddAsteroids(b, asteroidsVec)
 	SpacePirates.SPServerStateAddCryoClouds(b, cryoVec)
 	SpacePirates.SPServerStateAddSeats(b, seatsVec)
 	SpacePirates.SPServerStateAddPayoutEvents(b, payoutsVec)

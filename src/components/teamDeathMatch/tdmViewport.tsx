@@ -11,7 +11,8 @@ import {
 import { fetchMapDetail, MapDefinition } from '../../services/mapService';
 import { useUnitTemplates } from '../../hooks/useUnitTemplates';
 import { useFlightControls } from '../../hooks/useFlightControls';
-import { Canvas2DRenderer } from '../../renderer/canvas2dRenderer';
+import { createViewportRenderer } from '../../renderer/createRenderer';
+import { useSettingsStore } from '../../config/settingsStore';
 import { getUnitSpriteSize } from '../../renderer/spriteRegistry';
 import type {
   RenderProjectile,
@@ -19,9 +20,13 @@ import type {
   ViewportFrameState,
   ViewportRenderer,
 } from '../../renderer/viewportRenderer';
-import { drawEnvObjectsOnRadar } from '../../utils/envRenderer';
-import { getInterpolatedUnits } from '../../renderer/interpolation';
+import { getInterpolatedUnits, getInterpolatedUnitById } from '../../renderer/interpolation';
 import { TacticalRadar } from '../common/TacticalRadar';
+import {
+  RADAR_REDRAW_INTERVAL_MS,
+  RadarUnit,
+  renderTacticalRadar,
+} from '../common/radarRenderer';
 
 interface TdmViewportProps {
   mapId: number;
@@ -52,7 +57,6 @@ interface TdmHudState {
 }
 
 const GRID_SPACING = 500;
-const RADAR_REDRAW_INTERVAL_MS = 80; // ~12Hz 2D radar redraw
 const TRANSFER_NOTICE_DURATION_MS = 3000;
 const MIN_ZOOM = 0.2;
 const MAX_ZOOM = 1.5;
@@ -124,6 +128,8 @@ export const TdmViewport: React.FC<TdmViewportProps> = ({
   const isInitializedRef = useRef<boolean>(false);
 
   const { templatesRef } = useUnitTemplates();
+  const rendererMode = useSettingsStore((s) => s.rendererMode);
+  const resolutionScale = useSettingsStore((s) => s.resolutionScale);
 
   const [isConnected, setIsConnected] = useState<boolean>(false);
   const [hud, setHud] = useState<TdmHudState>({
@@ -307,7 +313,7 @@ export const TdmViewport: React.FC<TdmViewportProps> = ({
     let viewW = 1;
     let viewH = 1;
 
-    const renderer: ViewportRenderer = new Canvas2DRenderer();
+    const renderer: ViewportRenderer = createViewportRenderer();
     renderer.init(canvas, { backgroundColor: '#050811' });
 
     const syncSize = () => {
@@ -407,23 +413,31 @@ export const TdmViewport: React.FC<TdmViewportProps> = ({
         const sinceSnapTicks = Math.min(2.5, Math.max(0, (currentTime - lastSnapTime) * 0.06));
 
         if (playerUnit) {
-          // Track authoritative server position smoothly without velocity extrapolation overshoot
-          const targetX = playerUnit.pos.x;
-          const targetY = playerUnit.pos.y;
+          // 20ms jitter-buffered interpolation eliminates Wi-Fi phase-drift micro-stutter
+          // without adding velocity extrapolation overshoot
+          const interpPilot = getInterpolatedUnitById(
+            serverHistoryRef.current,
+            playerUnit.id,
+            currentTime,
+            20
+          );
+          const targetX = interpPilot ? interpPilot.x : playerUnit.pos.x;
+          const targetY = interpPilot ? interpPilot.y : playerUnit.pos.y;
+          const targetAngle = interpPilot ? interpPilot.angle : playerUnit.angle;
 
           if (
             !isInitializedRef.current ||
             Math.hypot(targetX - renderPosRef.current.x, targetY - renderPosRef.current.y) > 220
           ) {
             renderPosRef.current = { x: targetX, y: targetY };
-            renderAngleRef.current = playerUnit.angle;
+            renderAngleRef.current = targetAngle;
             cameraPosRef.current = { x: targetX, y: targetY };
             isInitializedRef.current = true;
           } else {
-            const lerpRate = 1.0 - Math.exp(-24.0 * dt);
+            const lerpRate = 1.0 - Math.exp(-32.0 * dt);
             renderPosRef.current.x += (targetX - renderPosRef.current.x) * lerpRate;
             renderPosRef.current.y += (targetY - renderPosRef.current.y) * lerpRate;
-            renderAngleRef.current = lerpAngleShort(renderAngleRef.current, playerUnit.angle, lerpRate);
+            renderAngleRef.current = lerpAngleShort(renderAngleRef.current, targetAngle, lerpRate);
 
             const camLerp = 1.0 - Math.exp(-16.0 * dt);
             cameraPosRef.current.x += (renderPosRef.current.x - cameraPosRef.current.x) * camLerp;
@@ -552,50 +566,53 @@ export const TdmViewport: React.FC<TdmViewportProps> = ({
           zoom: z,
         });
 
-        // 4. Throttled Tactical Radar Minimap (~12Hz instead of 60Hz)
+        // 4. Throttled Tactical Radar Minimap (~12Hz instead of 60Hz via shared radarRenderer module)
         if (currentTime - lastRadarDrawMs >= RADAR_REDRAW_INTERVAL_MS) {
           lastRadarDrawMs = currentTime;
           const radarCanvas = radarCanvasRef.current;
           const radarCtx = radarCanvas?.getContext('2d');
           if (radarCtx && radarCanvas) {
-            const rw = radarCanvas.width;
-            const rh = radarCanvas.height;
-            const scaleX = rw / mapW;
-            const scaleY = rh / mapH;
-
-            radarCtx.fillStyle = 'rgba(5, 8, 17, 0.95)';
-            radarCtx.fillRect(0, 0, rw, rh);
-            radarCtx.strokeStyle = 'rgba(34, 211, 238, 0.45)';
-            radarCtx.lineWidth = 1.5;
-            radarCtx.strokeRect(0, 0, rw, rh);
-
-            drawEnvObjectsOnRadar(radarCtx, liveEnvObjects, scaleX, scaleY);
-
+            const radarUnits: RadarUnit[] = [];
             for (let j = 0; j < liveUnits.length; j++) {
               const u = liveUnits[j];
               if (u.isDestroyed) continue;
               const isPiloted = playerUnit?.id === u.id;
-              const ux = (isPiloted ? renderPosRef.current.x : u.pos.x) * scaleX;
-              const uy = (isPiloted ? renderPosRef.current.y : u.pos.y) * scaleY;
-              const weight = templatesRef.current[u.type]?.weightClass ?? 1;
-
-              radarCtx.fillStyle = isPiloted
-                ? '#ffffff'
-                : u.ownerId === 'player'
-                ? '#22d3ee'
-                : '#fb7185';
-              radarCtx.beginPath();
-              radarCtx.arc(ux, uy, isPiloted ? 3.5 : weight >= 3 ? 2.5 : 1.8, 0, Math.PI * 2);
-              radarCtx.fill();
+              const tmpl = templatesRef.current[u.type];
+              radarUnits.push({
+                x: isPiloted ? renderPosRef.current.x : u.pos.x,
+                y: isPiloted ? renderPosRef.current.y : u.pos.y,
+                weightClass: tmpl?.weightClass ?? 1,
+                affiliation: isPiloted
+                  ? 'controlled'
+                  : u.ownerId === 'player'
+                  ? 'friendly'
+                  : 'enemy',
+                unitClass: u.type,
+                sensorRange: tmpl?.sensorRange ?? 0,
+              });
             }
 
-            const camViewW = (viewW / z) * scaleX;
-            const camViewH = (viewH / z) * scaleY;
-            const camViewX = cameraX * scaleX - camViewW / 2;
-            const camViewY = cameraY * scaleY - camViewH / 2;
-            radarCtx.strokeStyle = 'rgba(251, 191, 36, 0.55)';
-            radarCtx.lineWidth = 1;
-            radarCtx.strokeRect(camViewX, camViewY, camViewW, camViewH);
+            renderTacticalRadar(radarCtx, radarCanvas.width, radarCanvas.height, {
+              mapWidth: mapW,
+              mapHeight: mapH,
+              units: radarUnits,
+              envObjects: liveEnvObjects,
+              camera: {
+                centerX: cameraX,
+                centerY: cameraY,
+                viewWidth: viewW,
+                viewHeight: viewH,
+                zoom: z,
+              },
+              unitShapeMode: 'dots',
+              showReconBubbles: false,
+              borderColor: 'rgba(34, 211, 238, 0.45)',
+              colors: {
+                controlled: '#ffffff',
+                friendly: '#22d3ee',
+                enemy: '#fb7185',
+              },
+            });
           }
         }
 
@@ -681,7 +698,7 @@ export const TdmViewport: React.FC<TdmViewportProps> = ({
       resizeObserver.disconnect();
       renderer.destroy();
     };
-  }, [pilotedUnit, templatesRef, tickFlightInput, sendImmediate, clearInputs]);
+  }, [rendererMode, resolutionScale, pilotedUnit, templatesRef, tickFlightInput, sendImmediate, clearInputs]);
 
   const handleCanvasWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
     const zoomFactor = e.deltaY < 0 ? 1.12 : 0.89;
@@ -711,6 +728,7 @@ export const TdmViewport: React.FC<TdmViewportProps> = ({
       onContextMenu={(e) => e.preventDefault()}
     >
       <canvas
+        key={rendererMode}
         ref={canvasRef}
         onWheel={handleCanvasWheel}
         onContextMenu={(e) => e.preventDefault()}
@@ -718,49 +736,51 @@ export const TdmViewport: React.FC<TdmViewportProps> = ({
       />
 
       {/* TOP HUD BAR */}
-      <div className="absolute top-4 left-4 right-4 flex items-center justify-between pointer-events-none">
-        <div className="ui-interactive bg-slate-900/85 border border-slate-800 px-4 py-2 rounded-lg backdrop-blur flex items-center space-x-4 pointer-events-auto">
+      <div className="absolute top-4 left-4 right-4 flex items-center justify-between pointer-events-none gap-3">
+        <div className="ui-interactive bg-[#070c18]/82 border border-white/[0.1] px-3.5 py-2 rounded-xl backdrop-blur-xl shadow-lg flex items-center gap-3 pointer-events-auto">
           <button
             onClick={onBackToMenu}
-            className="px-3 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold rounded transition"
+            className="px-3 py-1 bg-white/[0.06] hover:bg-white/[0.14] border border-white/10 text-slate-200 text-xs font-semibold rounded-lg transition cursor-pointer"
           >
             Quit Match
           </button>
-          <div className="text-xs font-mono text-cyan-400">
-            TDM SKIRMISH // MAP #{mapId}
+          <div className="text-xs font-mono text-cyan-300 tracking-wide">
+            TDM SKIRMISH <span className="text-slate-600">//</span> MAP #{mapId}
           </div>
         </div>
 
         {/* LIVE 20v20 SCOREBOARD */}
-        <div className="bg-slate-900/85 border border-slate-800 px-5 py-2 rounded-lg backdrop-blur flex items-center gap-4 text-xs font-mono">
-          <span className="text-cyan-400 font-black">
+        <div className="bg-[#070c18]/82 border border-white/[0.1] px-5 py-2 rounded-xl backdrop-blur-xl shadow-lg flex items-center gap-4 text-xs font-mono">
+          <span className="text-cyan-300 font-bold">
             ALLIED: {hud.playerAlive} / 20
           </span>
-          <span className="text-slate-600">VS</span>
-          <span className="text-rose-400 font-black">
+          <span className="text-slate-600 font-display text-sm font-bold">VS</span>
+          <span className="text-rose-400 font-bold">
             HOSTILE: {hud.enemyAlive} / 20
           </span>
         </div>
 
-        <div className="bg-slate-900/85 border border-slate-800 px-4 py-2 rounded-lg backdrop-blur text-xs font-mono text-slate-300">
-          FPS: <span className="text-emerald-400">{hud.fps}</span> | Zoom:{' '}
-          <span className="text-amber-300">{hud.zoomPercent}%</span> | Active:{' '}
-          <span className="text-cyan-400">{hud.playerAlive + hud.enemyAlive}</span>
+        <div className="bg-[#070c18]/82 border border-white/[0.1] px-4 py-2 rounded-xl backdrop-blur-xl shadow-lg text-xs font-mono text-slate-300">
+          FPS: <span className="text-emerald-300 font-bold">{hud.fps}</span>{' '}
+          <span className="text-slate-600 mx-1">|</span> Zoom:{' '}
+          <span className="text-amber-300 font-bold">{hud.zoomPercent}%</span>{' '}
+          <span className="text-slate-600 mx-1">|</span> Active:{' '}
+          <span className="text-cyan-300 font-bold">{hud.playerAlive + hud.enemyAlive}</span>
         </div>
       </div>
 
       {/* PILOT TRANSFER NOTICE BANNER */}
       {hud.transferNotice && !hud.isGameOver && (
-        <div className="absolute top-16 left-1/2 -translate-x-1/2 bg-amber-950/90 border border-amber-400/60 px-4 py-1.5 rounded-lg backdrop-blur pointer-events-none font-mono text-xs font-bold tracking-wider text-amber-300 shadow-lg">
+        <div className="absolute top-16 left-1/2 -translate-x-1/2 bg-amber-950/85 border border-amber-400/55 px-4 py-1.5 rounded-xl backdrop-blur-xl pointer-events-none font-mono text-xs font-bold tracking-wider text-amber-200 shadow-[0_0_24px_rgba(251,191,36,0.2)]">
           {hud.transferNotice}
         </div>
       )}
 
       {/* PILOTED SHIP HULL & 4-QUADRANT SHIELD HUD (Crisp DOM Overlay) */}
       {hud.pilotedAlive && hud.shields && (
-        <div className="absolute bottom-4 left-4 bg-slate-900/85 border border-cyan-500/35 px-3.5 py-2.5 rounded-lg backdrop-blur pointer-events-none font-mono text-[11px] leading-relaxed text-cyan-300 shadow-lg tabular-nums min-w-[170px]">
+        <div className="absolute bottom-4 left-4 bg-[#070c18]/84 border border-cyan-400/35 px-4 py-3 rounded-xl backdrop-blur-xl pointer-events-none font-mono text-[11px] leading-relaxed text-cyan-300 shadow-[0_12px_32px_rgba(0,0,0,0.55)] tabular-nums min-w-[180px]">
           {hud.pilotedType && (
-            <div className="mb-1.5 pb-1 border-b border-cyan-500/25 flex items-center justify-between gap-3">
+            <div className="mb-1.5 pb-1.5 border-b border-white/[0.08] flex items-center justify-between gap-3">
               <span className="text-[9px] uppercase tracking-widest text-slate-400">PILOTING</span>
               <span className="text-[10px] font-bold uppercase tracking-wide text-amber-300">
                 {formatHullName(hud.pilotedType)}
@@ -796,28 +816,33 @@ export const TdmViewport: React.FC<TdmViewportProps> = ({
 
       {/* CONNECTION STATUS OVERLAY */}
       {!isConnected && (
-        <div className="absolute inset-0 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center">
-          <div className="text-xl font-mono text-amber-400 animate-pulse">
-            Connecting to TDM Room Server...
+        <div className="absolute inset-0 bg-[#050811]/85 backdrop-blur-md flex items-center justify-center">
+          <div className="glass-panel-elevated tactical-corners rounded-2xl px-8 py-6 text-center">
+            <div className="font-display text-xl font-bold uppercase tracking-[0.14em] text-amber-300 animate-pulse">
+              Connecting to TDM Room Server...
+            </div>
+            <div className="text-[11px] font-mono text-slate-400 mt-1">
+              Establishing 60Hz FlatBuffers telemetry link
+            </div>
           </div>
         </div>
       )}
 
       {/* MATCH OVER MODAL OVERLAY */}
       {hud.isGameOver && (
-        <div className="ui-interactive absolute inset-0 bg-slate-950/90 backdrop-blur-md flex items-center justify-center z-50">
-          <div className="bg-slate-900 border border-slate-800 p-8 rounded-2xl max-w-md w-full text-center shadow-2xl">
-            <div className="text-xs font-mono tracking-widest text-slate-400 mb-2 uppercase">
+        <div className="ui-interactive absolute inset-0 bg-[#040710]/85 backdrop-blur-lg flex items-center justify-center z-50 p-4">
+          <div className="glass-panel-elevated tactical-corners p-8 rounded-2xl max-w-md w-full text-center animate-menu-in">
+            <div className="text-[11px] font-mono tracking-[0.22em] text-slate-400 mb-2 uppercase">
               Match Concluded
             </div>
 
             <h2
-              className={`text-4xl font-black mb-4 tracking-wider uppercase ${
+              className={`font-display text-5xl font-bold mb-3 tracking-[0.1em] uppercase ${
                 hud.winningFaction === 'player'
-                  ? 'text-cyan-400'
+                  ? 'text-cyan-300 drop-shadow-[0_0_24px_rgba(34,211,238,0.45)]'
                   : hud.winningFaction === 'draw'
-                  ? 'text-amber-400'
-                  : 'text-rose-500'
+                  ? 'text-amber-300 drop-shadow-[0_0_24px_rgba(251,191,36,0.4)]'
+                  : 'text-rose-400 drop-shadow-[0_0_24px_rgba(251,113,133,0.45)]'
               }`}
             >
               {hud.winningFaction === 'player'
@@ -827,32 +852,32 @@ export const TdmViewport: React.FC<TdmViewportProps> = ({
                 : 'Defeat'}
             </h2>
 
-            <p className="text-sm text-slate-400 mb-8">
+            <p className="text-sm text-slate-300/90 leading-relaxed mb-7">
               {hud.winningFaction === 'draw'
                 ? 'Both fleets were eliminated simultaneously in the engagement.'
                 : `Faction ${hud.winningFaction.toUpperCase()} secured tactical supremacy on the battlefield.`}
             </p>
 
-            <div className="space-y-3">
+            <div className="space-y-2.5">
               <button
                 onClick={handleResetMatch}
-                className="w-full py-3 bg-cyan-600 hover:bg-cyan-500 text-white font-bold rounded-xl transition shadow-lg shadow-cyan-900/40"
+                className="w-full py-3 bg-gradient-to-r from-cyan-400 to-sky-400 hover:from-cyan-300 hover:to-sky-300 text-slate-950 font-display text-base font-bold uppercase tracking-[0.14em] rounded-xl transition cursor-pointer shadow-[0_8px_24px_rgba(34,211,238,0.28)]"
               >
                 Play Again (Same Loadout)
               </button>
 
               <button
                 onClick={onChangeLoadout}
-                className="w-full py-3 bg-slate-800 hover:bg-slate-700 text-cyan-300 font-bold rounded-xl transition border border-cyan-900/50"
+                className="w-full py-3 bg-white/[0.06] hover:bg-white/[0.12] text-cyan-200 font-display text-sm font-bold uppercase tracking-[0.12em] rounded-xl transition border border-cyan-400/35 cursor-pointer"
               >
                 Change Loadout &amp; Spawn Pool
               </button>
 
               <button
                 onClick={onBackToMenu}
-                className="w-full py-3 bg-slate-800/60 hover:bg-slate-800 text-slate-400 font-bold rounded-xl transition"
+                className="w-full py-2.5 bg-white/[0.03] hover:bg-white/[0.08] text-slate-300 font-display text-sm font-bold uppercase tracking-[0.12em] rounded-xl transition border border-white/[0.08] cursor-pointer"
               >
-                Main Menu
+                Command Bridge
               </button>
             </div>
           </div>

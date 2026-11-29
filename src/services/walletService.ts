@@ -9,6 +9,7 @@ export interface PlayerSession {
   role: PlayerRole;
   walletId?: number;
   balanceCents: number; // Strictly integer cents
+  token?: string;
 }
 
 export interface AuthResponse {
@@ -19,6 +20,39 @@ export interface AuthResponse {
   role?: PlayerRole;
   walletId?: number;
   balanceCents: number;
+  token?: string;
+}
+
+let activeAuthToken: string | null = null;
+
+export function setAuthToken(token: string | null | undefined): void {
+  activeAuthToken = token && token.trim() ? token.trim() : null;
+}
+
+export function getAuthToken(): string | null {
+  if (activeAuthToken) return activeAuthToken;
+  try {
+    const raw = localStorage.getItem('spacetactics_user');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (typeof parsed?.token === 'string' && parsed.token.trim()) {
+        activeAuthToken = parsed.token.trim();
+        return activeAuthToken;
+      }
+    }
+  } catch {
+    // ignore storage read errors
+  }
+  return null;
+}
+
+export function getAuthHeaders(extra?: Record<string, string>): Record<string, string> {
+  const headers: Record<string, string> = { ...(extra || {}) };
+  const token = getAuthToken();
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  return headers;
 }
 
 export interface WalletSummary {
@@ -79,7 +113,11 @@ export async function loginPlayer(username: string, password: string): Promise<A
   if (!res.ok) {
     throw new Error(`Login request failed (HTTP ${res.status})`);
   }
-  return (await res.json()) as AuthResponse;
+  const data = (await res.json()) as AuthResponse;
+  if (data.success && data.token) {
+    setAuthToken(data.token);
+  }
+  return data;
 }
 
 export async function registerPlayer(username: string, password: string): Promise<AuthResponse> {
@@ -91,14 +129,24 @@ export async function registerPlayer(username: string, password: string): Promis
   if (!res.ok) {
     throw new Error(`Registration request failed (HTTP ${res.status})`);
   }
-  return (await res.json()) as AuthResponse;
+  const data = (await res.json()) as AuthResponse;
+  if (data.success && data.token) {
+    setAuthToken(data.token);
+  }
+  return data;
 }
 
 export async function fetchWallet(playerId: number): Promise<WalletAndLedgerResponse> {
-  const res = await fetch(`${API_BASE_URL}/api/wallet?playerId=${encodeURIComponent(playerId)}`);
+  const res = await fetch(`${API_BASE_URL}/api/wallet?playerId=${encodeURIComponent(playerId)}`, {
+    headers: getAuthHeaders(),
+  });
   if (!res.ok) {
     const text = await res.text().catch(() => '');
-    throw new Error(text.trim() || `Failed to load wallet (HTTP ${res.status})`);
+    const err = new Error(text.trim() || `Failed to load wallet (HTTP ${res.status})`) as Error & {
+      status?: number;
+    };
+    err.status = res.status;
+    throw err;
   }
   const data = (await res.json()) as WalletAndLedgerResponse;
   return {
@@ -109,7 +157,8 @@ export async function fetchWallet(playerId: number): Promise<WalletAndLedgerResp
 
 export async function adminListPlayers(adminPlayerId: number): Promise<WalletSummary[]> {
   const res = await fetch(
-    `${API_BASE_URL}/api/admin/players?adminPlayerId=${encodeURIComponent(adminPlayerId)}`
+    `${API_BASE_URL}/api/admin/players?adminPlayerId=${encodeURIComponent(adminPlayerId)}`,
+    { headers: getAuthHeaders() }
   );
   if (!res.ok) {
     const text = await res.text().catch(() => '');
@@ -127,7 +176,7 @@ export async function adminAdjustWallet(params: {
 }): Promise<AdminAdjustWalletResponse> {
   const res = await fetch(`${API_BASE_URL}/api/admin/wallet/adjust`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({
       adminPlayerId: params.adminPlayerId,
       targetUsername: params.targetUsername,

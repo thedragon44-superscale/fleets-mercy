@@ -1,19 +1,27 @@
 // src/components/casino/spacePirates/SpacePiratesViewport.tsx
 import React, { useEffect, useMemo, useRef } from 'react';
+import { spAudio } from '../../../audio/spacePiratesAudio';
+import { useSettingsStore } from '../../../config/settingsStore';
 import {
   ResourceType,
   SPServerStateSnapshot,
+  SPUnitSnapshot,
 } from '../../../parsers/spacePiratesCodec';
 import { SPResourceConfig } from '../../../services/clusterService';
 import { formatCents } from '../../../services/walletService';
-import { Canvas2DRenderer } from '../../../renderer/canvas2dRenderer';
+import { createViewportRenderer } from '../../../renderer/createRenderer';
+import {
+  InterpolationSnapshot,
+  getInterpolatedUnits,
+} from '../../../renderer/interpolation';
+import { getUnitSpriteSize } from '../../../renderer/spriteRegistry';
+import type { GlowColor } from '../../../renderer/vfxSprites';
 import type {
   RenderBeacon,
   RenderCryoCloud,
   RenderFloatingText,
   RenderLegacyRock,
   RenderProjectile,
-  RenderStarDot,
   RenderUnit,
   RenderUnitLabel,
   ViewportFrameState,
@@ -27,12 +35,38 @@ export const SEAT_COLORS = [
   '#c084fc', // Seat 3 (SE): Violet
 ] as const;
 
+const SEAT_PLUME_COLORS: readonly GlowColor[] = ['cyan', 'emerald', 'amber', 'violet'];
+
 export const HOUSE_COLOR = '#ef4444';
+
+export type SPBossBannerEvent =
+  | { kind: 'spawn' }
+  | {
+      kind: 'jackpot';
+      winnerName: string;
+      seatIndex: number;
+      payoutCents: number;
+      multiplier: number;
+      isOwnSeat: boolean;
+    }
+  | { kind: 'escaped' };
 
 export interface SpacePiratesViewportProps {
   latestStateRef: React.MutableRefObject<SPServerStateSnapshot | null>;
   consumeLatestSnapshot?: () => SPServerStateSnapshot | null;
   resources: Record<string, SPResourceConfig>;
+  mySeatIndex?: number | null;
+  onBossBanner?: (event: SPBossBannerEvent) => void;
+  bottomInsetPx?: number;
+}
+
+interface TrackedAudioUnit {
+  x: number;
+  y: number;
+  size: number;
+  isHouse: boolean;
+  isBoss: boolean;
+  shieldRatio: number;
 }
 
 interface FloatingPayout {
@@ -45,26 +79,6 @@ interface FloatingPayout {
   wasBoss: boolean;
   bornMs: number;
 }
-
-function generateStars(count: number): RenderStarDot[] {
-  const stars: RenderStarDot[] = [];
-  let seed = 1337;
-  const nextRand = () => {
-    seed = (seed * 16807) % 2147483647;
-    return (seed - 1) / 2147483646;
-  };
-  for (let i = 0; i < count; i++) {
-    stars.push({
-      x: nextRand(),
-      y: nextRand(),
-      r: 0.7 + nextRand() * 1.4,
-      alpha: 0.15 + nextRand() * 0.45,
-    });
-  }
-  return stars;
-}
-
-const STARFIELD = generateStars(140);
 
 function getSpacePiratesSpriteSize(unitType: string, isBoss: boolean): number {
   if (isBoss) return 112;
@@ -84,19 +98,56 @@ function getSpacePiratesSpriteSize(unitType: string, isBoss: boolean): number {
     case 'flagship':
       return 92;
     default:
-      return 58;
+      return getUnitSpriteSize(unitType);
   }
+}
+
+function getBetMultiplierTier(mult: number): number {
+  if (mult >= 25) return 4;
+  if (mult >= 10) return 3;
+  if (mult >= 5) return 2;
+  if (mult >= 2) return 1;
+  return 0;
 }
 
 export const SpacePiratesViewport: React.FC<SpacePiratesViewportProps> = ({
   latestStateRef,
   consumeLatestSnapshot,
   resources,
+  mySeatIndex = null,
+  onBossBanner,
+  bottomInsetPx = 0,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const seenPayoutIdsRef = useRef<Set<number>>(new Set());
   const activePopupsRef = useRef<FloatingPayout[]>([]);
+  const unitHistoryRef = useRef<InterpolationSnapshot<SPUnitSnapshot>[]>([]);
+  const lastSnapTickRef = useRef<number>(-1);
+  const lastSnapTimeRef = useRef<number>(0);
+  const audioPrimedRef = useRef<boolean>(false);
+  const prevProjIdsRef = useRef<Set<string>>(new Set());
+  const prevCryoIdsRef = useRef<Set<number>>(new Set());
+  const prevAudioUnitsRef = useRef<Map<string, TrackedAudioUnit>>(new Map());
+  const prevBossActiveRef = useRef<boolean>(false);
+  const lastBossSecondRef = useRef<number>(999);
+  const mySeatIndexRef = useRef<number | null>(mySeatIndex);
+  const onBossBannerRef = useRef(onBossBanner);
+  const bottomInsetRef = useRef<number>(bottomInsetPx);
+  const rendererMode = useSettingsStore((s) => s.rendererMode);
+  const resolutionScale = useSettingsStore((s) => s.resolutionScale);
+
+  useEffect(() => {
+    mySeatIndexRef.current = mySeatIndex;
+  }, [mySeatIndex]);
+
+  useEffect(() => {
+    onBossBannerRef.current = onBossBanner;
+  }, [onBossBanner]);
+
+  useEffect(() => {
+    bottomInsetRef.current = bottomInsetPx;
+  }, [bottomInsetPx]);
 
   const colorByResourceEnum = useMemo(() => {
     const map: Record<number, string> = {
@@ -117,7 +168,7 @@ export const SpacePiratesViewport: React.FC<SpacePiratesViewportProps> = ({
     colorMapRef.current = colorByResourceEnum;
   }, [colorByResourceEnum]);
 
-  // Swappable ViewportRenderer (Canvas2DRenderer) — Single rAF loop, zero WebGL context loss
+  // Swappable ViewportRenderer (Ultra WebGL2 or Canvas2D per settings) — Single rAF loop
   useEffect(() => {
     const canvas = canvasRef.current;
     const container = containerRef.current;
@@ -127,8 +178,13 @@ export const SpacePiratesViewport: React.FC<SpacePiratesViewportProps> = ({
     let rafId = 0;
     let lastErrLogMs = 0;
 
-    const renderer: ViewportRenderer = new Canvas2DRenderer();
-    renderer.init(canvas, { backgroundColor: '#03060c' });
+    unitHistoryRef.current = [];
+    lastSnapTickRef.current = -1;
+    lastSnapTimeRef.current = performance.now();
+    audioPrimedRef.current = false;
+
+    const renderer: ViewportRenderer = createViewportRenderer();
+    renderer.init(canvas, { backgroundColor: '#050811' });
 
     const syncSize = () => {
       if (destroyed) return;
@@ -148,8 +204,8 @@ export const SpacePiratesViewport: React.FC<SpacePiratesViewportProps> = ({
       try {
         const now = performance.now();
         const snap = consumeLatestSnapshot ? consumeLatestSnapshot() : latestStateRef.current;
-        const arenaW = snap && snap.arenaWidth > 0 ? snap.arenaWidth : 2400;
-        const arenaH = snap && snap.arenaHeight > 0 ? snap.arenaHeight : 1600;
+        const arenaW = snap && snap.arenaWidth > 0 ? snap.arenaWidth : 2800;
+        const arenaH = snap && snap.arenaHeight > 0 ? snap.arenaHeight : 1400;
         const resColorMap = colorMapRef.current;
 
         // 1. 4 Corner Player Deployment Beacons
@@ -213,10 +269,17 @@ export const SpacePiratesViewport: React.FC<SpacePiratesViewportProps> = ({
             });
           }
 
-          // 4. Projectiles
+          // Track tick arrival timestamp for smooth between-tick projectile extrapolation (matches TDM)
+          const isNewTick = snap.tick !== lastSnapTickRef.current;
+          if (isNewTick) {
+            lastSnapTimeRef.current = now;
+          }
+          const sinceSnapTicks = Math.min(2.5, Math.max(0, (now - lastSnapTimeRef.current) * 0.06));
+
+          // 4. Projectiles (bounded extrapolation + wager multiplier scaling + vivid TDM plasma palette)
           for (let i = 0; i < snap.projectiles.length; i++) {
             const p = snap.projectiles[i];
-            const color = p.isHouse ? '#fb7185' : SEAT_COLORS[p.seatIndex] ?? '#38bdf8';
+            const color = p.isHouse ? '#ff2a6d' : SEAT_COLORS[p.seatIndex] ?? '#00f3ff';
             const kind: RenderProjectile['kind'] =
               p.projType === 'cryo'
                 ? 'cryo'
@@ -225,35 +288,179 @@ export const SpacePiratesViewport: React.FC<SpacePiratesViewportProps> = ({
                 : p.projType === 'railgun'
                 ? 'railgun'
                 : 'laser';
+            const radius = p.isHouse ? 3.2 : 3.0 + getBetMultiplierTier(p.betMultiplier) * 0.55;
             projectiles.push({
-              x: p.pos.x,
-              y: p.pos.y,
+              x: p.pos.x + p.vel.x * sinceSnapTicks,
+              y: p.pos.y + p.vel.y * sinceSnapTicks,
               vx: p.vel.x,
               vy: p.vel.y,
               kind,
               color,
+              radius,
             });
           }
 
-          // 5. Units
-          for (let i = 0; i < snap.units.length; i++) {
-            const u = snap.units[i];
-            const isBoss = u.isHouse && u.unitType === 'flagship';
-            const isHarvester =
-              u.isHouse &&
-              (u.unitType === 'mining_barge' ||
-                u.unitType === 'plasma_skimmer' ||
-                u.unitType === 'grav_extractor');
+          // 5. Units (interpolated smoothly across snapshots; full VFX telemetry; zero HP/Shield/Ammo bars)
+          if (isNewTick) {
+            const tickReset = snap.tick < lastSnapTickRef.current;
+            if (tickReset) {
+              unitHistoryRef.current = [];
+              audioPrimedRef.current = false;
+            }
+            lastSnapTickRef.current = snap.tick;
+            unitHistoryRef.current.push({ timestamp: now, units: snap.units });
+            if (unitHistoryRef.current.length > 10) {
+              unitHistoryRef.current.shift();
+            }
+
+            // --- Reactive Combat & Boss Event Audio Diff (runs once per server tick) ---
+            const curProjIds = new Set<string>();
+            for (let i = 0; i < snap.projectiles.length; i++) {
+              const p = snap.projectiles[i];
+              curProjIds.add(p.id);
+              if (audioPrimedRef.current && !prevProjIdsRef.current.has(p.id)) {
+                if (p.projType === 'cryo') {
+                  spAudio.playWeaponCryoLaunch(p.pos.x, arenaW);
+                } else if (p.projType === 'torpedo') {
+                  spAudio.playWeaponTorpedo(p.pos.x, arenaW, p.betMultiplier);
+                } else if (p.projType === 'railgun') {
+                  spAudio.playWeaponRailgun(p.pos.x, arenaW, p.isHouse);
+                } else {
+                  spAudio.playWeaponLaser(p.pos.x, arenaW, p.betMultiplier, p.isHouse);
+                }
+              }
+            }
+            prevProjIdsRef.current = curProjIds;
+
+            const curCryoIds = new Set<number>();
+            for (let i = 0; i < snap.cryoClouds.length; i++) {
+              const cl = snap.cryoClouds[i];
+              curCryoIds.add(cl.id);
+              if (audioPrimedRef.current && !prevCryoIdsRef.current.has(cl.id)) {
+                spAudio.playCryoDetonate(cl.pos.x, arenaW);
+              }
+            }
+            prevCryoIdsRef.current = curCryoIds;
+
+            const curAudioUnits = new Map<string, TrackedAudioUnit>();
+            for (let i = 0; i < snap.units.length; i++) {
+              const u = snap.units[i];
+              const isBoss = u.isHouse && u.isBoss;
+              const size = getSpacePiratesSpriteSize(u.unitType, isBoss);
+              const avgShield =
+                (u.shields.front + u.shields.rear + u.shields.port + u.shields.starboard) * 0.25;
+              const shieldRatio =
+                u.shieldBase > 0 ? Math.max(0, Math.min(1, avgShield / u.shieldBase)) : -1;
+
+              if (audioPrimedRef.current) {
+                const prev = prevAudioUnitsRef.current.get(u.id);
+                if (
+                  prev &&
+                  prev.shieldRatio > 0 &&
+                  shieldRatio >= 0 &&
+                  prev.shieldRatio - shieldRatio > 0.015
+                ) {
+                  spAudio.playShieldHit(u.pos.x, arenaW);
+                }
+              }
+
+              curAudioUnits.set(u.id, {
+                x: u.pos.x,
+                y: u.pos.y,
+                size,
+                isHouse: u.isHouse,
+                isBoss,
+                shieldRatio,
+              });
+            }
+
+            if (audioPrimedRef.current) {
+              prevAudioUnitsRef.current.forEach((prev, id) => {
+                if (!curAudioUnits.has(id)) {
+                  const escapedEdge =
+                    prev.x < 38 || prev.x > arenaW - 38 || prev.y < 38 || prev.y > arenaH - 38;
+                  if (!escapedEdge) {
+                    spAudio.playShipExplode(prev.x, arenaW, prev.size, prev.isHouse, prev.isBoss);
+                  }
+                }
+              });
+            }
+            prevAudioUnitsRef.current = curAudioUnits;
+
+            let bossKilledThisTick = false;
+            for (let i = 0; i < snap.payoutEvents.length; i++) {
+              const ev = snap.payoutEvents[i];
+              if (!seenPayoutIdsRef.current.has(ev.eventId)) {
+                if (ev.wasBoss) bossKilledThisTick = true;
+                if (audioPrimedRef.current) {
+                  const isOwn =
+                    mySeatIndexRef.current !== null && ev.seatIndex === mySeatIndexRef.current;
+                  if (ev.wasBoss) {
+                    spAudio.playBossJackpot(isOwn);
+                    const winnerSeat = snap.seats.find((s) => s.seatIndex === ev.seatIndex);
+                    onBossBannerRef.current?.({
+                      kind: 'jackpot',
+                      winnerName: winnerSeat?.username || `Seat ${ev.seatIndex + 1}`,
+                      seatIndex: ev.seatIndex,
+                      payoutCents: ev.payoutCents,
+                      multiplier: ev.multiplier,
+                      isOwnSeat: isOwn,
+                    });
+                  } else {
+                    spAudio.playPayoutWin(ev.payoutCents, ev.multiplier, isOwn, ev.pos.x, arenaW);
+                  }
+                }
+              }
+            }
+
+            if (!audioPrimedRef.current) {
+              prevBossActiveRef.current = snap.bossActive;
+              lastBossSecondRef.current = Math.ceil(snap.bossEscapeTicksRemaining / 60);
+              spAudio.setBGMTrack(snap.bossActive ? 'boss' : 'pit');
+              audioPrimedRef.current = true;
+            } else {
+              if (!prevBossActiveRef.current && snap.bossActive) {
+                spAudio.playBossSpawn();
+                spAudio.setBGMTrack('boss');
+                onBossBannerRef.current?.({ kind: 'spawn' });
+                lastBossSecondRef.current = Math.ceil(snap.bossEscapeTicksRemaining / 60);
+              } else if (prevBossActiveRef.current && !snap.bossActive) {
+                if (!bossKilledThisTick) {
+                  spAudio.playBossEscaped();
+                  onBossBannerRef.current?.({ kind: 'escaped' });
+                }
+                spAudio.setBGMTrack('pit');
+                lastBossSecondRef.current = 999;
+              } else if (snap.bossActive) {
+                const secLeft = Math.ceil(snap.bossEscapeTicksRemaining / 60);
+                if (secLeft > 0 && secLeft <= 10 && secLeft < lastBossSecondRef.current) {
+                  spAudio.playBossCountdownTick(secLeft);
+                }
+                lastBossSecondRef.current = secLeft;
+              }
+              prevBossActiveRef.current = snap.bossActive;
+            }
+          }
+          const renderUnits =
+            unitHistoryRef.current.length > 0
+              ? getInterpolatedUnits(unitHistoryRef.current, now)
+              : snap.units;
+
+          for (let i = 0; i < renderUnits.length; i++) {
+            const u = renderUnits[i];
+            const isBoss = u.isHouse && u.isBoss;
+            const isHarvester = u.isHouse && u.isHarvester;
             const glowColor = u.isHouse
               ? isBoss
                 ? '#f43f5e'
                 : HOUSE_COLOR
               : SEAT_COLORS[u.seatIndex] ?? '#38bdf8';
-            const size = getSpacePiratesSpriteSize(u.unitType, isBoss);
+            const betTier = u.isHouse ? 0 : getBetMultiplierTier(u.betMultiplier);
+            const baseSize = getSpacePiratesSpriteSize(u.unitType, isBoss);
+            const size = u.isHouse ? baseSize : Math.round(baseSize * (1 + betTier * 0.05));
             const halfR = size * 0.48;
 
             const labels: RenderUnitLabel[] = [];
-            let bars: RenderUnit['bars'];
 
             if (u.isHouse) {
               if (isBoss) {
@@ -274,49 +481,63 @@ export const SpacePiratesViewport: React.FC<SpacePiratesViewportProps> = ({
                   bold: true,
                 });
               }
-            } else {
-              const barW = Math.max(32, halfR * 1.9);
-              const ammoRatio =
-                u.maxAmmo > 0 ? Math.max(0, Math.min(1, u.currentAmmo / u.maxAmmo)) : 1;
-              bars = [
-                {
-                  yOffset: halfR + 10,
-                  width: barW,
-                  height: 5,
-                  ratio: ammoRatio,
-                  fillColor: ammoRatio <= 0.25 ? '#f87171' : glowColor,
-                },
-              ];
-              if (u.betMultiplier > 1) {
-                labels.push({
-                  text: `${u.betMultiplier}x`,
-                  yOffset: -halfR - 12,
-                  color: glowColor,
-                  fontSize: 12,
-                  bold: true,
-                });
-              }
+            } else if (u.betMultiplier > 1) {
+              const isHighRoller = u.betMultiplier >= 10;
+              labels.push({
+                text: u.betMultiplier >= 25 ? `★ ${u.betMultiplier}x` : `${u.betMultiplier}x`,
+                yOffset: -halfR - 12,
+                color: isHighRoller ? '#fde047' : glowColor,
+                fontSize: isHighRoller ? 13 : 12,
+                bold: true,
+              });
             }
+
+            // Internal ratio strictly for reactive shield impact sparks in VfxEngine (never shown as a bar)
+            const avgShield =
+              (u.shields.front + u.shields.rear + u.shields.port + u.shields.starboard) * 0.25;
+            const shieldRatio =
+              u.shieldBase > 0 ? Math.max(0, Math.min(1, avgShield / u.shieldBase)) : -1;
+            const isCapitalMuzzle =
+              isBoss || u.unitType === 'flagship' || u.unitType === 'torpedo_bomber';
+            const unitSpd = Math.hypot(u.vel.x, u.vel.y);
+            const plumeColor: GlowColor = u.isHouse
+              ? isBoss
+                ? 'amber'
+                : 'rose'
+              : SEAT_PLUME_COLORS[u.seatIndex] ?? 'cyan';
 
             units.push({
               id: u.id,
               unitType: u.unitType,
               x: u.pos.x,
               y: u.pos.y,
+              vx: u.vel.x,
+              vy: u.vel.y,
+              faction: u.isHouse ? 'enemy' : 'player',
+              isFiring: u.isFiring,
+              shieldRatio,
               angle: u.angle,
               size,
               alpha: u.isStealthed ? 0.48 : 1,
               fallbackColor: glowColor,
               ring: {
-                radius: halfR + (isBoss ? 10 : 4),
+                radius: halfR + (isBoss ? 10 : 4 + betTier * 1.1),
                 strokeColor: glowColor,
-                strokeAlpha: u.isStealthed ? 0.35 : 0.85,
-                lineWidth: isBoss ? 3.2 : 2,
-                fillColor: glowColor,
-                fillAlpha: u.isStealthed ? 0.08 : isBoss ? 0.2 : 0.12,
+                strokeAlpha: u.isStealthed
+                  ? 0.25
+                  : isBoss
+                  ? 0.85
+                  : u.isHouse
+                  ? 0.42
+                  : Math.min(0.9, 0.58 + betTier * 0.08),
+                lineWidth: isBoss ? 2.6 : u.isHouse ? 1.5 : 1.6 + betTier * 0.3,
               },
               stealthRingRadius: u.isStealthed ? halfR + 10 : undefined,
-              muzzleFlashDot: u.isFiring,
+              thrustScale: 2.4,
+              plumeColor,
+              thrustFlames: (isBoss || u.unitType === 'flagship') && unitSpd > 0.35,
+              flagshipMuzzleFlash: u.isFiring && isCapitalMuzzle,
+              muzzleFlashDot: u.isFiring && !isCapitalMuzzle,
               harvester: isHarvester
                 ? {
                     ringRadius: halfR + 12,
@@ -327,7 +548,6 @@ export const SpacePiratesViewport: React.FC<SpacePiratesViewportProps> = ({
                     beamLength: 46,
                   }
                 : undefined,
-              bars,
               labels: labels.length > 0 ? labels : undefined,
             });
           }
@@ -388,15 +608,13 @@ export const SpacePiratesViewport: React.FC<SpacePiratesViewportProps> = ({
           now,
           worldWidth: arenaW,
           worldHeight: arenaH,
-          backgroundColor: '#03060c',
+          backgroundColor: '#050811',
           backdrop: {
-            kind: 'arena',
-            fillColor: '#070d1c',
-            glowColor: 'rgba(12, 22, 44, 0.55)',
-            gridSpacing: 200,
-            gridColor: 'rgba(56, 189, 248, 0.05)',
-            borderColor: 'rgba(30, 41, 59, 0.9)',
-            stars: STARFIELD,
+            kind: 'grid',
+            spacing: 250,
+            lineColor: 'rgba(0, 243, 255, 0.042)',
+            borderColor: 'rgba(168, 85, 247, 0.9)',
+            borderWidth: 4,
           },
           beacons,
           legacyRocks,
@@ -410,6 +628,12 @@ export const SpacePiratesViewport: React.FC<SpacePiratesViewportProps> = ({
           mode: 'fit',
           arenaWidth: arenaW,
           arenaHeight: arenaH,
+          padding: {
+            top: 8,
+            right: 8,
+            bottom: bottomInsetRef.current + 8,
+            left: 8,
+          },
         });
       } catch (err) {
         const errNow = performance.now();
@@ -428,11 +652,20 @@ export const SpacePiratesViewport: React.FC<SpacePiratesViewportProps> = ({
       resizeObserver.disconnect();
       renderer.destroy();
     };
-  }, [latestStateRef, consumeLatestSnapshot]);
+  }, [latestStateRef, consumeLatestSnapshot, rendererMode, resolutionScale]);
 
   return (
-    <div ref={containerRef} className="relative flex-1 w-full h-full overflow-hidden bg-[#03060c]">
-      <canvas ref={canvasRef} className="block w-full h-full" />
+    <div
+      ref={containerRef}
+      className="relative flex-1 w-full h-full overflow-hidden bg-slate-950 select-none"
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      <canvas
+        key={rendererMode}
+        ref={canvasRef}
+        onContextMenu={(e) => e.preventDefault()}
+        className="block w-full h-full cursor-crosshair"
+      />
     </div>
   );
 };

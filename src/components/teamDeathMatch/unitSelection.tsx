@@ -1,25 +1,68 @@
 // src/components/teamDeathMatch/unitSelection.tsx
-import React, { useState, useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useUnitTemplates } from '../../hooks/useUnitTemplates';
-import viperImg from '../../assets/viper.png';
-import reconImg from '../../assets/recon.png';
-import ionImg from '../../assets/ion.png';
-import assaultImg from '../../assets/assault.png';
-import lancerImg from '../../assets/lancer.png';
-import cryoImg from '../../assets/cryo.png';
-import torpedoImg from '../../assets/torpedo.png';
-import wallImg from '../../assets/wall.png';
+import { SPRITE_MANIFEST, UNIT_ASSET_FILENAMES } from '../../renderer/spriteRegistry';
+import { UNIT_DB, UnitBlueprint } from '../garage/GarageDashboard';
+import { MenuHeader } from '../common/MenuHeader';
+import { MenuSpaceBackdrop } from '../common/MenuSpaceBackdrop';
+import { IconArrowRight, IconCheck, IconCrosshair } from '../common/TacticalIcons';
 
-const TDM_AVAILABLE_UNITS = [
-  { id: 'viper_interceptor', name: 'Viper Interceptor', role: 'Light Interceptor', sprite: viperImg, desc: 'Fast, highly maneuverable dogfighter specialized in hit-and-run strikes.' },
-  { id: 'recon_probe', name: 'Recon Probe', role: 'Sensor Scout', sprite: reconImg, desc: 'Provides critical telemetry and radar vision across distant sectors.' },
-  { id: 'ion_interceptor', name: 'Ion Interceptor', role: 'Shield Disruptor', sprite: ionImg, desc: 'Fires focused ion beams designed to strip enemy energy shields rapidly.' },
-  { id: 'assault_gunship', name: 'Assault Gunship', role: 'Brawler', sprite: assaultImg, desc: 'Armored front-line combatant packing heavy ballistic output.' },
-  { id: 'lancer_corvette', name: 'Lancer Corvette', role: 'Capital Destroyer', sprite: lancerImg, desc: 'Slow, heavy hull capable of unleashing devastating sustained salvoes.' },
-  { id: 'cryo_flak', name: 'Cryo Flak', role: 'Area Denial', sprite: cryoImg, desc: 'Deploys freezing spatial ordinance to slow and disrupt enemy formations.' },
-  { id: 'torpedo_bomber', name: 'Torpedo Bomber', role: 'Siege Strike', sprite: torpedoImg, desc: 'Heavy payload delivery vessel targeting structural armor and large units.' },
-  { id: 'aegis_wall', name: 'Aegis Wall', role: 'Mobile Bastion', sprite: wallImg, desc: 'Massive defensive anchor projecting forward shielding for squadmates.' },
+type UnitClassFilter = 'ALL' | UnitBlueprint['classType'];
+
+interface TdmUnitItem {
+  id: string;
+  name: string;
+  role: string;
+  classType: UnitBlueprint['classType'];
+  weight: number;
+  desc: string;
+  sprite: string;
+}
+
+const CLASS_FILTERS: ReadonlyArray<{ id: UnitClassFilter; label: string }> = [
+  { id: 'ALL', label: 'All' },
+  { id: 'LIGHT', label: 'Light' },
+  { id: 'INDUSTRIAL', label: 'Ind' },
+  { id: 'MEDIUM', label: 'Med' },
+  { id: 'HEAVY', label: 'Heavy' },
+  { id: 'CAPITAL', label: 'Cap' },
 ];
+
+const CLASS_BADGE_STYLE: Record<UnitBlueprint['classType'], string> = {
+  LIGHT: 'text-cyan-300 border-cyan-400/30 bg-cyan-500/10',
+  INDUSTRIAL: 'text-amber-300 border-amber-400/30 bg-amber-500/10',
+  MEDIUM: 'text-sky-300 border-sky-400/30 bg-sky-500/10',
+  HEAVY: 'text-purple-300 border-purple-400/30 bg-purple-500/10',
+  CAPITAL: 'text-rose-300 border-rose-400/30 bg-rose-500/10',
+};
+
+const CLASS_ORDER: Record<UnitBlueprint['classType'], number> = {
+  LIGHT: 0,
+  INDUSTRIAL: 1,
+  MEDIUM: 2,
+  HEAVY: 3,
+  CAPITAL: 4,
+};
+
+function formatUnitName(id: string): string {
+  return id
+    .split('_')
+    .map((w) => (w ? w.charAt(0).toUpperCase() + w.slice(1) : ''))
+    .join(' ');
+}
+
+function inferClassType(weight: number): UnitBlueprint['classType'] {
+  if (weight <= 1) return 'LIGHT';
+  if (weight === 2) return 'INDUSTRIAL';
+  if (weight === 3) return 'MEDIUM';
+  if (weight === 4) return 'HEAVY';
+  return 'CAPITAL';
+}
+
+function resolveUnitSprite(unitId: string): string {
+  const filename = UNIT_ASSET_FILENAMES[unitId] || 'viper.png';
+  return SPRITE_MANIFEST[filename]?.url || SPRITE_MANIFEST['viper.png'].url;
+}
 
 interface TdmUnitSelectionScreenProps {
   onProceedToMapSelect: (pilotedUnit: string, customPool: string[]) => void;
@@ -32,24 +75,70 @@ export const TdmUnitSelectionScreen: React.FC<TdmUnitSelectionScreenProps> = ({
 }) => {
   const { templates } = useUnitTemplates();
   const [selectedUnitId, setSelectedUnitId] = useState<string>('viper_interceptor');
+  const [classFilter, setClassFilter] = useState<UnitClassFilter>('ALL');
 
-  const [spawnPool, setSpawnPool] = useState<Record<string, boolean>>(
-    TDM_AVAILABLE_UNITS.reduce((acc, unit) => {
-      acc[unit.id] = true;
-      return acc;
-    }, {} as Record<string, boolean>)
+  // Defaults to true (enabled) for every unit class unless explicitly toggled off
+  const [spawnPool, setSpawnPool] = useState<Record<string, boolean>>({});
+
+  const allUnits = useMemo<TdmUnitItem[]>(() => {
+    const metaById = new Map<string, UnitBlueprint>(UNIT_DB.map((u) => [u.id, u]));
+    const seen = new Set<string>();
+    const ids: string[] = [];
+
+    for (const u of UNIT_DB) {
+      seen.add(u.id);
+      ids.push(u.id);
+    }
+    for (const key of Object.keys(templates)) {
+      if (!seen.has(key)) {
+        seen.add(key);
+        ids.push(key);
+      }
+    }
+
+    return ids
+      .map((id) => {
+        const meta = metaById.get(id);
+        const tpl = templates[id];
+        const weight = tpl?.weightClass ?? meta?.weight ?? 1;
+        const classType = meta?.classType ?? inferClassType(weight);
+
+        return {
+          id,
+          name: meta?.name || formatUnitName(id),
+          role: meta?.role || 'Combat Hull',
+          classType,
+          weight,
+          desc: meta?.doctrine || 'Live PostgreSQL unit blueprint ready for 20v20 skirmish deployment.',
+          sprite: resolveUnitSprite(id),
+        };
+      })
+      .sort((a, b) => {
+        if (a.weight !== b.weight) return a.weight - b.weight;
+        if (CLASS_ORDER[a.classType] !== CLASS_ORDER[b.classType]) {
+          return CLASS_ORDER[a.classType] - CLASS_ORDER[b.classType];
+        }
+        return a.name.localeCompare(b.name);
+      });
+  }, [templates]);
+
+  const filteredUnits = useMemo(
+    () =>
+      classFilter === 'ALL'
+        ? allUnits
+        : allUnits.filter((u) => u.classType === classFilter),
+    [allUnits, classFilter]
   );
 
   const selectedUnit =
-    TDM_AVAILABLE_UNITS.find((u) => u.id === selectedUnitId) || TDM_AVAILABLE_UNITS[0];
+    allUnits.find((u) => u.id === selectedUnitId) || allUnits[0];
   const liveStats = templates[selectedUnit.id];
 
+  const isInPool = (id: string) => spawnPool[id] ?? true;
+
   const activePool = useMemo(
-    () =>
-      Object.entries(spawnPool)
-        .filter(([_, isChecked]) => isChecked)
-        .map(([id]) => id),
-    [spawnPool]
+    () => allUnits.filter((u) => spawnPool[u.id] ?? true).map((u) => u.id),
+    [allUnits, spawnPool]
   );
 
   const isPoolEmpty = activePool.length === 0;
@@ -57,237 +146,364 @@ export const TdmUnitSelectionScreen: React.FC<TdmUnitSelectionScreenProps> = ({
   const handleToggleSpawnPool = (id: string) => {
     setSpawnPool((prev) => ({
       ...prev,
-      [id]: !prev[id],
+      [id]: !(prev[id] ?? true),
     }));
   };
 
-  const handleSelectAll = (select: boolean) => {
-    setSpawnPool(
-      TDM_AVAILABLE_UNITS.reduce((acc, unit) => {
-        acc[unit.id] = select;
-        return acc;
-      }, {} as Record<string, boolean>)
-    );
+  const handleSetFilteredPool = (select: boolean) => {
+    setSpawnPool((prev) => {
+      const next = { ...prev };
+      for (const unit of filteredUnits) {
+        next[unit.id] = select;
+      }
+      return next;
+    });
+  };
+
+  const handlePilotedOnly = () => {
+    const next: Record<string, boolean> = {};
+    for (const unit of allUnits) {
+      next[unit.id] = unit.id === selectedUnit.id;
+    }
+    setSpawnPool(next);
   };
 
   const handleDeploy = () => {
     if (isPoolEmpty) return;
-    onProceedToMapSelect(selectedUnitId, activePool);
+    onProceedToMapSelect(selectedUnit.id, activePool);
   };
 
   return (
-    <div className="flex flex-col h-screen w-screen bg-slate-950 text-slate-100 font-sans select-none overflow-hidden">
-      {/* HEADER BAR */}
-      <div className="flex items-center justify-between px-8 py-4 bg-slate-900 border-b border-slate-800">
-        <div className="flex items-center space-x-4">
-          <button
-            onClick={onBack}
-            className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded font-semibold text-sm transition"
-          >
-            ← Back to Menu
-          </button>
-          <h1 className="text-xl font-black tracking-wider uppercase text-cyan-400">
-            TDM Match Configuration // Select Piloted Hull & Spawn Pool
-          </h1>
-        </div>
-        <div className="text-xs text-slate-400">
-          Mode: <span className="text-amber-400 font-bold">20v20 Team Deathmatch</span>
-        </div>
-      </div>
+    <div className="fixed inset-0 flex flex-col h-screen w-screen bg-[#050811] text-slate-100 select-none overflow-hidden">
+      <MenuSpaceBackdrop accentTint="cyan" />
 
-      {/* TOP HALF: HERO DISPLAY & SPECS + SPAWN POOL CHECKBOXES */}
-      <div className="flex flex-1 p-6 gap-6 bg-slate-950 overflow-hidden">
-        {/* Left: Blown-Up Hero Showcase */}
-        <div className="w-1/2 bg-slate-900/80 border border-slate-800 rounded-xl p-6 flex flex-col justify-between relative shadow-2xl overflow-y-auto">
-          <div className="absolute top-4 right-4 px-3 py-1 bg-cyan-950 border border-cyan-800/60 rounded text-xs text-cyan-300 font-mono">
-            ROLE: {selectedUnit.role.toUpperCase()}
+      <MenuHeader
+        compact
+        title="20v20 Team Deathmatch"
+        subtitle="Step 1 of 2 · Piloted Hull & Full Fleet Spawn Pool"
+        accent="cyan"
+        icon={<IconCrosshair size={16} />}
+        backLabel="Command Bridge"
+        onBack={onBack}
+        rightSlot={
+          <div className="flex items-center gap-2 px-3 py-1 rounded-xl glass-recessed text-[11px] font-mono text-slate-300">
+            <span className="text-slate-500">POOL</span>
+            <strong className={isPoolEmpty ? 'text-rose-400' : 'text-cyan-300'}>
+              {activePool.length}/{allUnits.length}
+            </strong>
           </div>
+        }
+      />
 
-          <div>
-            <div className="flex items-center gap-4 mb-4">
-              <div className="w-20 h-20 rounded-xl bg-slate-950/90 border border-cyan-500/30 flex items-center justify-center p-2 shrink-0 shadow-inner">
-                <img
-                  src={selectedUnit.sprite}
-                  alt={selectedUnit.name}
-                  className="w-full h-full object-contain drop-shadow-[0_0_8px_rgba(34,211,238,0.35)]"
-                />
-              </div>
-              <div className="pr-24">
-                <h2 className="text-3xl font-black tracking-wide text-white mb-1">
-                  {selectedUnit.name}
-                </h2>
-                <p className="text-slate-400 text-sm leading-relaxed">{selectedUnit.desc}</p>
-              </div>
-            </div>
-
-            {/* Live PostgreSQL Spec Breakdown */}
-            <div className="grid grid-cols-2 gap-x-6 gap-y-2.5 bg-slate-950/60 p-4 rounded-lg border border-slate-800/80">
-              <h3 className="col-span-2 text-xs font-bold uppercase tracking-widest text-slate-400 mb-1">
-                Live Blueprint Telemetry (PostgreSQL)
-              </h3>
-              <div className="flex justify-between text-sm border-b border-slate-800/60 pb-1.5">
-                <span className="text-slate-400">Speed:</span>
-                <span className="font-mono text-cyan-300">
-                  {liveStats?.speed != null ? liveStats.speed.toFixed(1) : '—'}
-                </span>
-              </div>
-              <div className="flex justify-between text-sm border-b border-slate-800/60 pb-1.5">
-                <span className="text-slate-400">DPS:</span>
-                <span className="font-mono text-amber-300">
-                  {liveStats?.dps != null ? Math.round(liveStats.dps) : '—'}
-                </span>
-              </div>
-              <div className="flex justify-between text-sm border-b border-slate-800/60 pb-1.5">
-                <span className="text-slate-400">Shields (Base):</span>
-                <span className="font-mono text-sky-300">
-                  {liveStats?.shieldBase != null ? Math.round(liveStats.shieldBase) : '—'} HP
-                </span>
-              </div>
-              <div className="flex justify-between text-sm border-b border-slate-800/60 pb-1.5">
-                <span className="text-slate-400">Hull (Base):</span>
-                <span className="font-mono text-emerald-300">
-                  {liveStats?.hullBase != null ? Math.round(liveStats.hullBase) : '—'} HP
-                </span>
-              </div>
-              <div className="flex justify-between text-sm pb-1">
-                <span className="text-slate-400">Sensor Range:</span>
-                <span className="font-mono text-purple-300">
-                  {liveStats?.sensorRange != null ? `${Math.round(liveStats.sensorRange)}m` : '—'}
-                </span>
-              </div>
-              <div className="flex justify-between text-sm pb-1">
-                <span className="text-slate-400">Weight Class:</span>
-                <span className="font-mono text-slate-200">
-                  {liveStats?.weightClass != null ? `Tier ${liveStats.weightClass}` : '—'}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          <div className="pt-4 mt-4 border-t border-slate-800 flex items-center justify-between">
-            <span className="text-xs text-slate-400 font-mono">STATUS: READY FOR DEPLOYMENT</span>
-            <div className="text-xs text-cyan-400 font-mono animate-pulse">
-              ● LOCKED AS PILOTED HULL
-            </div>
-          </div>
-        </div>
-
-        {/* Right: Spawn Pool Configuration Panel */}
-        <div className="w-1/2 bg-slate-900/80 border border-slate-800 rounded-xl p-6 flex flex-col justify-between shadow-2xl">
-          <div>
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="text-sm font-bold uppercase tracking-widest text-slate-300">
-                Procedural Spawn Pool Config ({activePool.length}/{TDM_AVAILABLE_UNITS.length})
-              </h3>
-              <div className="space-x-2">
-                <button
-                  onClick={() => handleSelectAll(true)}
-                  className="text-xs px-2 py-1 bg-slate-800 hover:bg-slate-700 text-cyan-300 rounded transition"
-                >
-                  Select All
-                </button>
-                <button
-                  onClick={() => handleSelectAll(false)}
-                  className="text-xs px-2 py-1 bg-slate-800 hover:bg-slate-700 text-rose-300 rounded transition"
-                >
-                  Clear All
-                </button>
-              </div>
-            </div>
-            <p className="text-xs text-slate-400 mb-4">
-              Checked units will be randomly spawned across the 40-unit TDM battlefield rosters.
-            </p>
-
-            <div className="grid grid-cols-2 gap-3 max-h-[280px] overflow-y-auto pr-2">
-              {TDM_AVAILABLE_UNITS.map((unit) => (
-                <label
-                  key={unit.id}
-                  className={`flex items-center space-x-3 p-3 rounded-lg border cursor-pointer transition ${
-                    spawnPool[unit.id]
-                      ? 'bg-cyan-950/30 border-cyan-700/60 text-white'
-                      : 'bg-slate-950/40 border-slate-800 text-slate-500'
-                  }`}
-                >
-                  <input
-                    type="checkbox"
-                    checked={!!spawnPool[unit.id]}
-                    onChange={() => handleToggleSpawnPool(unit.id)}
-                    className="w-4 h-4 rounded border-slate-700 text-cyan-500 focus:ring-cyan-500 bg-slate-900 accent-cyan-400"
-                  />
-                  <img
-                    src={unit.sprite}
-                    alt=""
-                    className="w-5 h-5 object-contain opacity-90 shrink-0"
-                  />
-                  <span className="text-sm font-medium truncate">{unit.name}</span>
-                </label>
-              ))}
-            </div>
-          </div>
-
-          <div className="flex flex-col gap-2">
-            {isPoolEmpty && (
-              <div className="px-3 py-2 rounded-lg bg-rose-950/60 border border-rose-500/40 text-rose-300 text-xs font-mono text-center">
-                ⚠ Enable at least one unit class in the spawn pool to proceed.
-              </div>
-            )}
-
-            <button
-              onClick={handleDeploy}
-              disabled={isPoolEmpty}
-              className={`w-full py-4 font-black tracking-wider uppercase rounded-xl transition ${
-                isPoolEmpty
-                  ? 'bg-slate-800 text-slate-500 border border-slate-700 cursor-not-allowed'
-                  : 'bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white shadow-lg shadow-cyan-900/40 transform active:scale-[0.99]'
-              }`}
-            >
-              Confirm Loadout & Select Map →
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* BOTTOM HALF: FIGHTER-BOX STYLE GRID */}
-      <div className="h-44 bg-slate-900 border-t border-slate-800 px-6 py-4 flex flex-col justify-center">
-        <div className="text-xs font-bold uppercase tracking-widest text-slate-400 mb-2">
-          Select Your Piloted Hull (Fighter Grid)
-        </div>
-
-        <div className="flex space-x-4 overflow-x-auto pb-2 scrollbar-thin scrollbar-thumb-slate-700">
-          {TDM_AVAILABLE_UNITS.map((unit) => {
-            const isSelected = selectedUnitId === unit.id;
-            return (
-              <div
-                key={unit.id}
-                onClick={() => setSelectedUnitId(unit.id)}
-                className={`flex-shrink-0 w-36 h-28 rounded-lg border-2 cursor-pointer flex flex-col items-center justify-between p-2.5 transition transform hover:-translate-y-1 ${
-                  isSelected
-                    ? 'bg-cyan-950/80 border-cyan-400 shadow-lg shadow-cyan-500/20 scale-105'
-                    : 'bg-slate-950/80 border-slate-800 hover:border-slate-600'
-                }`}
-              >
-                <img
-                  src={unit.sprite}
-                  alt={unit.name}
-                  className="w-11 h-11 object-contain"
-                />
-                <div className="text-center">
-                  <div
-                    className={`text-xs font-bold truncate w-28 ${
-                      isSelected ? 'text-cyan-300' : 'text-slate-300'
-                    }`}
-                  >
-                    {unit.name}
+      {/* Centered Compact Loadout Deck */}
+      <main className="relative z-10 flex-1 min-h-0 overflow-y-auto casino-scroll">
+        <div className="max-w-5xl mx-auto min-h-full px-5 py-5 flex items-center justify-center animate-menu-in">
+          <div className="w-full grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+            {/* Left: Unified Full Fleet Roster (All Classes, Bounded Scroll) */}
+            <section className="lg:col-span-7 rounded-2xl glass-panel flex flex-col overflow-hidden h-[480px]">
+              {/* Pinned Header */}
+              <div className="shrink-0 px-4 py-2.5 bg-white/[0.02] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <h2 className="font-display text-base font-bold uppercase tracking-[0.09em] text-white leading-none">
+                      Fleet Roster
+                    </h2>
+                    <span className="px-1.5 py-0.5 rounded-full bg-cyan-500/12 border border-cyan-400/35 text-cyan-300 text-[9px] font-mono font-bold uppercase">
+                      {activePool.length}/{allUnits.length} Active
+                    </span>
                   </div>
-                  <div className="text-[10px] text-slate-500 uppercase truncate w-28">
-                    {unit.role}
+                  <p className="text-[10px] text-slate-400 mt-0.5">
+                    Click card to pilot · Toggle check to include in 20v20 AI spawns.
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleSetFilteredPool(true)}
+                    title={
+                      classFilter === 'ALL'
+                        ? 'Enable all unit classes'
+                        : `Enable all ${classFilter.toLowerCase()} classes`
+                    }
+                    className="px-2 py-1 rounded-md bg-white/[0.04] hover:bg-cyan-500/15 border border-white/10 hover:border-cyan-400/40 text-cyan-300 text-[10px] font-mono font-semibold cursor-pointer transition"
+                  >
+                    All
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handlePilotedOnly}
+                    title="Set AI spawn pool to mirror your currently piloted hull"
+                    className="px-2 py-1 rounded-md bg-white/[0.04] hover:bg-amber-500/15 border border-white/10 hover:border-amber-400/40 text-amber-300 text-[10px] font-mono font-semibold cursor-pointer transition"
+                  >
+                    Mirror
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSetFilteredPool(false)}
+                    title={
+                      classFilter === 'ALL'
+                        ? 'Clear all unit classes'
+                        : `Clear all ${classFilter.toLowerCase()} classes`
+                    }
+                    className="px-2 py-1 rounded-md bg-white/[0.04] hover:bg-rose-500/15 border border-white/10 hover:border-rose-400/40 text-rose-300 text-[10px] font-mono font-semibold cursor-pointer transition"
+                  >
+                    Clear
+                  </button>
+                </div>
+              </div>
+
+              {/* Pinned Class Filter Strip */}
+              <div className="shrink-0 px-3 py-1.5 bg-[#040814]/45 border-b border-white/[0.07] flex items-center gap-1 overflow-x-auto casino-scroll">
+                {CLASS_FILTERS.map((f) => {
+                  const active = classFilter === f.id;
+                  const count =
+                    f.id === 'ALL'
+                      ? allUnits.length
+                      : allUnits.filter((u) => u.classType === f.id).length;
+                  return (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setClassFilter(f.id)}
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-semibold uppercase tracking-wider border cursor-pointer transition shrink-0 ${
+                        active
+                          ? 'bg-cyan-500/18 border-cyan-400/50 text-cyan-200'
+                          : 'bg-white/[0.025] border-white/[0.07] text-slate-400 hover:text-slate-200 hover:border-white/15'
+                      }`}
+                    >
+                      {f.label}{' '}
+                      <span className={active ? 'text-cyan-300/80' : 'text-slate-500'}>
+                        {count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Independently Scrollable Roster Grid */}
+              <div className="flex-1 min-h-0 overflow-y-auto casino-scroll casino-scroll-panel p-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                  {filteredUnits.map((unit) => {
+                    const isPiloted = selectedUnit.id === unit.id;
+                    const inPool = isInPool(unit.id);
+
+                    return (
+                      <div
+                        key={unit.id}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => setSelectedUnitId(unit.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setSelectedUnitId(unit.id);
+                          }
+                        }}
+                        className={`group flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border text-left cursor-pointer transition-all focus:outline-none focus:ring-1 focus:ring-cyan-400/60 ${
+                          isPiloted
+                            ? 'bg-cyan-500/[0.13] border-cyan-400/75 shadow-[0_0_18px_rgba(34,211,238,0.14)]'
+                            : inPool
+                            ? 'bg-white/[0.03] border-white/[0.08] hover:border-white/22 hover:bg-white/[0.055]'
+                            : 'bg-[#040814]/55 border-white/[0.05] hover:border-white/15 opacity-70 hover:opacity-95'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <div
+                            className={`w-9 h-9 rounded-lg glass-recessed flex items-center justify-center p-1 shrink-0 border transition ${
+                              isPiloted ? 'border-cyan-400/45' : 'border-white/[0.06]'
+                            }`}
+                          >
+                            <img
+                              src={unit.sprite}
+                              alt={unit.name}
+                              className={`w-full h-full object-contain transition ${
+                                isPiloted || inPool ? 'opacity-100' : 'opacity-45 grayscale'
+                              }`}
+                            />
+                          </div>
+
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className={`text-xs font-semibold truncate ${
+                                  isPiloted ? 'text-white' : 'text-slate-200'
+                                }`}
+                              >
+                                {unit.name}
+                              </span>
+                              {isPiloted && (
+                                <span className="px-1.5 py-0.25 rounded bg-cyan-400 text-slate-950 text-[8px] font-mono font-extrabold uppercase tracking-wider shrink-0">
+                                  Pilot
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1.5 text-[10px] font-mono text-slate-400 truncate mt-0.5">
+                              <span className="truncate">{unit.role}</span>
+                              <span className="text-slate-500 shrink-0">· {unit.weight}W</span>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Dedicated AI Spawn Pool Toggle */}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleToggleSpawnPool(unit.id);
+                          }}
+                          aria-pressed={inPool}
+                          title={
+                            inPool
+                              ? `Remove ${unit.name} from AI spawn pool`
+                              : `Include ${unit.name} in AI spawn pool`
+                          }
+                          className="p-1.5 -mr-1 rounded-lg hover:bg-white/[0.06] transition shrink-0 cursor-pointer"
+                        >
+                          <span
+                            className={`w-4.5 h-4.5 rounded-md border flex items-center justify-center transition ${
+                              inPool
+                                ? 'bg-cyan-400 border-cyan-300 text-slate-950 shadow-[0_0_8px_rgba(34,211,238,0.35)]'
+                                : 'bg-[#040814]/80 border-white/20 text-transparent hover:border-white/35'
+                            }`}
+                          >
+                            <IconCheck size={11} />
+                          </span>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </section>
+
+            {/* Right: Compact Piloted Hull Inspector & Next-Step CTA */}
+            <section className="lg:col-span-5 rounded-2xl glass-panel-elevated tactical-corners p-4 flex flex-col justify-between gap-4 lg:h-[480px]">
+              <div className="flex flex-col gap-3.5 min-h-0">
+                {/* Hull Header */}
+                <div className="flex items-start gap-3.5">
+                  <div className="relative w-18 h-18 rounded-xl glass-recessed flex items-center justify-center p-2 shrink-0 overflow-hidden border border-cyan-400/20">
+                    <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_center,rgba(34,211,238,0.18),transparent_68%)]" />
+                    <img
+                      src={selectedUnit.sprite}
+                      alt={selectedUnit.name}
+                      className="relative z-10 w-full h-full object-contain animate-ship-float drop-shadow-[0_0_12px_rgba(34,211,238,0.45)]"
+                    />
+                  </div>
+
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                      <span
+                        className={`px-1.5 py-0.25 rounded border text-[9px] font-mono font-bold uppercase ${
+                          CLASS_BADGE_STYLE[selectedUnit.classType]
+                        }`}
+                      >
+                        {selectedUnit.classType}
+                      </span>
+                      <span className="text-[10px] font-mono text-slate-400 truncate">
+                        {selectedUnit.role}
+                      </span>
+                    </div>
+                    <h2 className="font-display text-xl font-bold uppercase tracking-wide text-white leading-tight truncate">
+                      {selectedUnit.name}
+                    </h2>
+                    <p className="text-[11px] text-slate-300/85 leading-relaxed mt-1 line-clamp-3">
+                      {selectedUnit.desc}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Compact Live PostgreSQL Telemetry Grid */}
+                <div className="rounded-xl glass-recessed p-3">
+                  <div className="flex items-center justify-between pb-2 mb-2 border-b border-white/[0.07]">
+                    <span className="text-[9px] font-mono font-bold uppercase tracking-[0.15em] text-slate-400">
+                      Live Telemetry
+                    </span>
+                    <span className="inline-flex items-center gap-1 text-[9px] font-mono text-emerald-300">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                      {liveStats ? 'SYNCED' : 'LOADING'}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                    <div className="flex justify-between items-center px-2.5 py-1.5 rounded-lg bg-white/[0.025] border border-white/[0.05]">
+                      <span className="text-slate-400">Speed</span>
+                      <span className="font-mono font-bold text-cyan-300">
+                        {liveStats?.speed != null ? liveStats.speed.toFixed(1) : '—'}
+                      </span>
+                    </div>
+                    <div className="flex justify-between items-center px-2.5 py-1.5 rounded-lg bg-white/[0.025] border border-white/[0.05]">
+                      <span className="text-slate-400">DPS</span>
+                      <span className="font-mono font-bold text-amber-300">
+                        {liveStats?.dps != null ? Math.round(liveStats.dps) : '—'}
+                      </span>
+                    </div>
+                    <div className="flex justify-between items-center px-2.5 py-1.5 rounded-lg bg-white/[0.025] border border-white/[0.05]">
+                      <span className="text-slate-400">Shields</span>
+                      <span className="font-mono font-bold text-sky-300">
+                        {liveStats?.shieldBase != null ? `${Math.round(liveStats.shieldBase)}` : '—'}
+                      </span>
+                    </div>
+                    <div className="flex justify-between items-center px-2.5 py-1.5 rounded-lg bg-white/[0.025] border border-white/[0.05]">
+                      <span className="text-slate-400">Hull</span>
+                      <span className="font-mono font-bold text-emerald-300">
+                        {liveStats?.hullBase != null ? `${Math.round(liveStats.hullBase)}` : '—'}
+                      </span>
+                    </div>
+                    <div className="flex justify-between items-center px-2.5 py-1.5 rounded-lg bg-white/[0.025] border border-white/[0.05]">
+                      <span className="text-slate-400">Sensors</span>
+                      <span className="font-mono font-bold text-purple-300">
+                        {liveStats?.sensorRange != null ? `${Math.round(liveStats.sensorRange)}m` : '—'}
+                      </span>
+                    </div>
+                    <div className="flex justify-between items-center px-2.5 py-1.5 rounded-lg bg-white/[0.025] border border-white/[0.05]">
+                      <span className="text-slate-400">Weight</span>
+                      <span className="font-mono font-bold text-slate-100">
+                        Tier {selectedUnit.weight}
+                      </span>
+                    </div>
                   </div>
                 </div>
               </div>
-            );
-          })}
+
+              {/* Footer Summary & Next Step */}
+              <div className="pt-3 border-t border-white/[0.08] flex flex-col gap-2.5">
+                {isPoolEmpty ? (
+                  <div className="px-3 py-2 rounded-lg bg-rose-500/12 border border-rose-400/45 text-rose-200 text-[11px] font-mono text-center">
+                    Enable at least 1 class in the AI spawn pool.
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-slate-400 px-0.5">
+                    <span className="truncate">
+                      Pilot: <strong className="text-slate-100">{selectedUnit.name}</strong>
+                    </span>
+                    <span className="shrink-0">
+                      Pool:{' '}
+                      <strong className="text-cyan-300">
+                        {activePool.length}/{allUnits.length}
+                      </strong>
+                    </span>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleDeploy}
+                  disabled={isPoolEmpty}
+                  className={`w-full py-2.5 rounded-xl font-display text-sm font-bold uppercase tracking-[0.14em] inline-flex items-center justify-center gap-2 transition-all ${
+                    isPoolEmpty
+                      ? 'bg-white/[0.05] text-slate-500 border border-white/10 cursor-not-allowed'
+                      : 'bg-gradient-to-r from-cyan-400 to-sky-500 hover:from-cyan-300 hover:to-sky-400 text-slate-950 shadow-[0_8px_24px_rgba(34,211,238,0.26)] cursor-pointer active:scale-[0.99]'
+                  }`}
+                >
+                  <span>Select Battle Sector</span>
+                  <IconArrowRight size={15} />
+                </button>
+              </div>
+            </section>
+          </div>
         </div>
-      </div>
+      </main>
     </div>
   );
 };

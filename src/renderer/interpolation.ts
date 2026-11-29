@@ -110,3 +110,68 @@ function lerpAngle(a: number, b: number, t: number): number {
   if (diff < -Math.PI) diff += twoPi;
   return a + diff * t;
 }
+
+/**
+ * Low-latency jitter-buffered interpolation for a single unit (typically the piloted ship).
+ * Using a tight ~20ms delay absorbs Wi-Fi arrival phase drift between 60Hz server ticks
+ * and 60Hz requestAnimationFrame without velocity extrapolation overshoot.
+ */
+export function getInterpolatedUnitById<T extends InterpolatableUnit>(
+  serverHistory: InterpolationSnapshot<T>[],
+  unitId: string,
+  renderTime: number,
+  delayMs = 20
+): { x: number; y: number; angle: number } | null {
+  const len = serverHistory.length;
+  if (len === 0) return null;
+
+  const findUnit = (snap: InterpolationSnapshot<T>): T | undefined => {
+    const units = snap.units;
+    for (let i = 0; i < units.length; i++) {
+      if (units[i].id === unitId) return units[i];
+    }
+    return undefined;
+  };
+
+  if (len === 1) {
+    const u = findUnit(serverHistory[0]);
+    return u ? { x: u.pos.x, y: u.pos.y, angle: u.angle } : null;
+  }
+
+  const targetTime = renderTime - delayMs;
+  const last = serverHistory[len - 1];
+  if (targetTime >= last.timestamp) {
+    const u = findUnit(last);
+    return u ? { x: u.pos.x, y: u.pos.y, angle: u.angle } : null;
+  }
+
+  const first = serverHistory[0];
+  if (targetTime <= first.timestamp) {
+    const u = findUnit(first);
+    return u ? { x: u.pos.x, y: u.pos.y, angle: u.angle } : null;
+  }
+
+  // Scan backward from newest snapshots (almost always hits within 1-2 steps)
+  for (let i = len - 2; i >= 0; i--) {
+    const older = serverHistory[i];
+    const newer = serverHistory[i + 1];
+    if (older.timestamp <= targetTime && newer.timestamp >= targetTime) {
+      const uNew = findUnit(newer);
+      if (!uNew) return null;
+      const uOld = findUnit(older);
+      if (!uOld) return { x: uNew.pos.x, y: uNew.pos.y, angle: uNew.angle };
+
+      const denom = newer.timestamp - older.timestamp;
+      if (denom <= 0) return { x: uNew.pos.x, y: uNew.pos.y, angle: uNew.angle };
+      const alpha = Math.max(0, Math.min(1, (targetTime - older.timestamp) / denom));
+      return {
+        x: uOld.pos.x + (uNew.pos.x - uOld.pos.x) * alpha,
+        y: uOld.pos.y + (uNew.pos.y - uOld.pos.y) * alpha,
+        angle: lerpAngle(uOld.angle, uNew.angle, alpha),
+      };
+    }
+  }
+
+  const fallback = findUnit(last);
+  return fallback ? { x: fallback.pos.x, y: fallback.pos.y, angle: fallback.angle } : null;
+}

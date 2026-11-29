@@ -59,6 +59,9 @@ export interface SPUnitSnapshot {
   cargoRatio: number;
   currentBountyCents: number;
   isStealthed: boolean;
+  isBoss: boolean;
+  isHarvester: boolean;
+  shieldBase: number;
 }
 
 export interface SPProjectileSnapshot {
@@ -230,6 +233,9 @@ export function decodeSPServerState(buffer: ArrayBuffer | Uint8Array): SPServerS
         cargoRatio: u.cargoRatio(),
         currentBountyCents: Number(u.currentBountyCents()),
         isStealthed: u.isStealthed(),
+        isBoss: u.isBoss(),
+        isHarvester: u.isHarvester(),
+        shieldBase: u.shieldBase(),
       };
     }
 
@@ -253,26 +259,7 @@ export function decodeSPServerState(buffer: ArrayBuffer | Uint8Array): SPServerS
       };
     }
 
-    // 3. Legacy Asteroids projection
-    const rockLen = state.asteroidsLength();
-    const asteroids: SPAsteroidNodeSnapshot[] = new Array(rockLen);
-    for (let i = 0; i < rockLen; i++) {
-      const a = state.asteroids(i, _rock)!;
-      const pos = a.pos(_pos);
-      const vel = a.vel(_vel);
-
-      asteroids[i] = {
-        id: a.id(),
-        clusterId: a.clusterId(),
-        pos: { x: pos ? pos.x() : 0, y: pos ? pos.y() : 0 },
-        vel: { x: vel ? vel.x() : 0, y: vel ? vel.y() : 0 },
-        radius: a.radius(),
-        isNode: a.isNode(),
-        resourceType: a.resourceType(),
-      };
-    }
-
-    // 4. Universal EnvObjects & nested EnvComponents
+    // 3. Universal EnvObjects & nested EnvComponents
     const envLen = state.envObjectsLength();
     const envObjects: SPEnvObjectSnapshot[] = new Array(envLen);
     for (let i = 0; i < envLen; i++) {
@@ -314,6 +301,25 @@ export function decodeSPServerState(buffer: ArrayBuffer | Uint8Array): SPServerS
         parentObjectId: eo.parentObjectId(),
         orbitRadius: eo.orbitRadius(),
         components,
+      };
+    }
+
+    // 4. Legacy Asteroids fallback (only decoded if server omitted envObjects)
+    const rockLen = envLen === 0 ? state.asteroidsLength() : 0;
+    const asteroids: SPAsteroidNodeSnapshot[] = rockLen > 0 ? new Array(rockLen) : [];
+    for (let i = 0; i < rockLen; i++) {
+      const a = state.asteroids(i, _rock)!;
+      const pos = a.pos(_pos);
+      const vel = a.vel(_vel);
+
+      asteroids[i] = {
+        id: a.id(),
+        clusterId: a.clusterId(),
+        pos: { x: pos ? pos.x() : 0, y: pos ? pos.y() : 0 },
+        vel: { x: vel ? vel.x() : 0, y: vel ? vel.y() : 0 },
+        radius: a.radius(),
+        isNode: a.isNode(),
+        resourceType: a.resourceType(),
       };
     }
 

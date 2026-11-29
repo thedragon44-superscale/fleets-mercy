@@ -21,6 +21,13 @@ const resolveFlightKey = (e: KeyboardEvent): 'w' | 'a' | 's' | 'd' | undefined =
   return undefined;
 };
 
+export interface FlightControlUnit {
+  id: string;
+  pos: { x: number; y: number };
+  angle: number;
+  vel?: { x: number; y: number };
+}
+
 export interface FlightInputPayload {
   keys: { [key: string]: boolean };
   angle: number;
@@ -29,15 +36,15 @@ export interface FlightInputPayload {
   [key: string]: any;
 }
 
-interface UseFlightControlsOptions {
+interface UseFlightControlsOptions<T extends FlightControlUnit = SnapshotUnit> {
   canvasRef: React.RefObject<HTMLCanvasElement | null>;
   cameraPosRef: React.RefObject<{ x: number; y: number }>;
   zoomRef?: React.RefObject<number>;
   /** Set false when a non-flight canvas tool (e.g. Click-Spawn or Pick) is active */
   canControl?: boolean;
   /** Resolves the active piloted unit from the current snapshot */
-  resolvePilotedUnit: (units: SnapshotUnit[]) => SnapshotUnit | undefined;
-  /** Transport callback (useGameSocket.sendInput or TDM WebSocket sender). Return false if socket not open. */
+  resolvePilotedUnit: (units: T[]) => T | undefined;
+  /** Transport callback (useGameSocket.sendInput, TDM, or Basic Match WebSocket sender). Return false if socket not open. */
   onSendInput: (payload: FlightInputPayload) => boolean | void;
   /** Optional mode-specific hotkeys (return true to consume the event) */
   onCustomKeyDown?: (e: KeyboardEvent) => boolean | void;
@@ -50,7 +57,7 @@ const isTypingInInput = (target: EventTarget | null): boolean => {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
 };
 
-export const useFlightControls = ({
+export const useFlightControls = <T extends FlightControlUnit = SnapshotUnit>({
   canvasRef,
   cameraPosRef,
   zoomRef,
@@ -58,7 +65,7 @@ export const useFlightControls = ({
   resolvePilotedUnit,
   onSendInput,
   onCustomKeyDown,
-}: UseFlightControlsOptions) => {
+}: UseFlightControlsOptions<T>) => {
   const keysRef = useRef<{ [key: string]: boolean }>({});
   const mouseCanvasPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const hasMouseMovedRef = useRef<boolean>(false);
@@ -111,7 +118,7 @@ export const useFlightControls = ({
   );
 
   const computeAimAngle = useCallback(
-    (unit: SnapshotUnit | undefined): number => {
+    (unit: T | undefined): number => {
       if (!unit) return lastAngleRef.current;
       // Do not steer toward default (0, 0) top-left before the user has moved the cursor
       if (!hasMouseMovedRef.current) {
@@ -155,7 +162,7 @@ export const useFlightControls = ({
 
   /** One-shot sender for mode actions (reset, deploy, sandboxSpawn, etc.) */
   const sendImmediate = useCallback(
-    (units: SnapshotUnit[], extra: Record<string, any> = {}) => {
+    (units: T[], extra: Record<string, any> = {}) => {
       const unit = resolvePilotedUnitRef.current(units);
       const activeControl = canControlRef.current;
       const angle = computeAimAngle(unit);
@@ -180,7 +187,7 @@ export const useFlightControls = ({
    * and flushes discrete key/pilot transitions immediately without waiting for the throttle interval.
    */
   const tickFlightInput = useCallback(
-    (currentTime: number, units: SnapshotUnit[]): SnapshotUnit | undefined => {
+    (currentTime: number, units: T[]): T | undefined => {
       const unit = resolvePilotedUnitRef.current(units);
       const activeControl = canControlRef.current;
 

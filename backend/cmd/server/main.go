@@ -4,12 +4,15 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 
 	"space-tactics-server/internal/api"
+	"space-tactics-server/internal/auth"
 	"space-tactics-server/internal/db"
 	"space-tactics-server/internal/game"
+	"space-tactics-server/internal/game/basicMatch"
 	"space-tactics-server/internal/game/spacePirates"
 	"space-tactics-server/internal/game/teamDeathMatch"
 )
@@ -35,12 +38,17 @@ func getOrCreateSandboxRoom(mapID int) *game.GameRoom {
 }
 
 func main() {
+	db.LoadDotEnv()
+	auth.InitSecret()
 	db.InitDB()
 	if err := db.LoadSPConfigCache(); err != nil {
 		log.Printf("⚠️ Failed to load Space Pirates DB config: %v", err)
 	}
 	if err := db.LoadEnvCache(); err != nil {
 		log.Printf("⚠️ Failed to load Universal EnvCache (run migration 002 if pending): %v", err)
+	}
+	if err := db.LoadModeConfigs(); err != nil {
+		log.Printf("⚠️ Failed to load Mode AI config cache (run migration 008 if pending): %v", err)
 	}
 
 	// Reload any cached Sandbox room immediately when its map is updated in Universal Map Builder
@@ -97,6 +105,9 @@ func main() {
 	// Dedicated pure-FlatBuffers WebSocket route for Space Pirates Casino Mode
 	http.HandleFunc("/ws/casino/space-pirates", spacePirates.HandleTableWS)
 
+	// Dedicated pure-FlatBuffers WebSocket route for 100W Basic Match (PvP Model)
+	http.HandleFunc("/ws/basic-match", basicMatch.HandleBasicMatchWS)
+
 	// --- AUTH, WALLET & ADMIN ROUTES ---
 
 	http.HandleFunc("/api/login", api.CasinoLoginHandler)
@@ -110,12 +121,27 @@ func main() {
 	http.HandleFunc("/api/casino/sp/config", api.GetSPConfigHandler)
 	http.HandleFunc("/api/casino/sp/clusters", api.SPClustersHandler)
 	http.HandleFunc("/api/casino/sp/pool", api.SPEnvPoolHandler)
+	http.HandleFunc("/api/admin/sp/config", api.AdminGetSPConfigHandler)
+	http.HandleFunc("/api/admin/sp/ruleset", api.AdminUpdateSPRulesetHandler)
+	http.HandleFunc("/api/admin/sp/unit", api.AdminSPUnitHandler)
+	http.HandleFunc("/api/admin/sp/resource", api.AdminUpdateSPResourceHandler)
+	http.HandleFunc("/api/admin/sp/squad", api.AdminSPSquadHandler)
+	http.HandleFunc("/api/admin/sp/analytics", api.AdminSPAnalyticsHandler)
+	http.HandleFunc("/api/admin/sp/rooms/reset", api.AdminResetSPRoomHandler)
 
 	// --- UNIVERSAL ENVIRONMENT BLUEPRINT & MAP ROUTES ---
 
 	http.HandleFunc("/api/env/blueprints", api.EnvBlueprintsHandler)
 	http.HandleFunc("/api/env/pools", api.EnvPoolsHandler)
 	http.HandleFunc("/api/env/placements", api.EnvPlacementsHandler)
+
+	// --- MODE-CONFIGURABLE AI, RULESETS & PRESET ROUTES ---
+
+	http.HandleFunc("/api/modes/config", api.GetModeConfigHandler)
+	http.HandleFunc("/api/modes/ruleset", api.UpsertModeRulesetHandler)
+	http.HandleFunc("/api/modes/unit-ai", api.UpsertModeUnitAIHandler)
+	http.HandleFunc("/api/modes/trigger", api.UpsertModeTriggerHandler)
+	http.HandleFunc("/api/modes/preset", api.UpsertModePresetHandler)
 
 	// --- EXISTING FLEET'S MERCY ROUTES ---
 
@@ -133,6 +159,15 @@ func main() {
 		}
 	})
 
-	log.Println("Fleet's Mercy Server running on :8080 (Dynamic Map WS, TDM, Casino Auth/Wallet & Space Pirates WS/Config enabled)")
-	log.Fatal(http.ListenAndServe(":8080", nil))
+	listenAddr := strings.TrimSpace(os.Getenv("SERVER_ADDR"))
+	if listenAddr == "" {
+		port := strings.TrimSpace(os.Getenv("PORT"))
+		if port == "" {
+			port = "8080"
+		}
+		listenAddr = ":" + strings.TrimPrefix(port, ":")
+	}
+
+	log.Printf("Fleet's Mercy Server running on %s (Dynamic Map WS, TDM, Casino Auth/Wallet & Space Pirates WS/Config enabled)", listenAddr)
+	log.Fatal(http.ListenAndServe(listenAddr, nil))
 }

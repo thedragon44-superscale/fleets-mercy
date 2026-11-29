@@ -4,7 +4,8 @@ import { useGameSocket } from '../../hooks/useGameSockets';
 import { useUnitTemplates } from '../../hooks/useUnitTemplates';
 import { useFlightControls } from '../../hooks/useFlightControls';
 import { DebugOverlayFlags, UNIT_SCALES } from '../../renderer/vectorAssets';
-import { Canvas2DRenderer } from '../../renderer/canvas2dRenderer';
+import { createViewportRenderer } from '../../renderer/createRenderer';
+import { useSettingsStore } from '../../config/settingsStore';
 import { getUnitSpriteSize } from '../../renderer/spriteRegistry';
 import { hitTestUnits } from '../../renderer/viewportCamera';
 import type {
@@ -17,14 +18,18 @@ import type {
   ViewportFrameState,
   ViewportRenderer,
 } from '../../renderer/viewportRenderer';
-import { drawEnvObjectsOnRadar } from '../../utils/envRenderer';
-import { getInterpolatedUnits } from '../../renderer/interpolation';
+import { getInterpolatedUnits, getInterpolatedUnitById } from '../../renderer/interpolation';
 import { SnapshotUnit, SnapshotEnvObject, ServerStateSnapshot } from '../../parsers/binaryCodec';
 import { UNIT_DB } from '../garage/GarageDashboard';
 import { WS_BASE_URL } from '../../config';
 import { fetchMapDetail, MapDefinition } from '../../services/mapService';
 import { LoadingIndicator } from '../common/LoadingIndicator';
 import { TacticalRadar } from '../common/TacticalRadar';
+import {
+  RADAR_REDRAW_INTERVAL_MS,
+  RadarUnit,
+  renderTacticalRadar,
+} from '../common/radarRenderer';
 import { ViewportTopBar } from '../viewport/ViewportTopBar';
 import { CanvasToolMode } from '../viewport/CanvasToolBar';
 import { SandboxCommandMenu, SandboxMenuTab } from './SandboxCommandMenu';
@@ -42,8 +47,6 @@ interface PracticeViewportProps {
   onLogout: () => void;
   onNavigateHome?: () => void;
 }
-
-const RADAR_REDRAW_INTERVAL_MS = 80; // ~12Hz 2D radar redraw
 
 const lerpAngleShort = (from: number, to: number, t: number): number => {
   const twoPi = Math.PI * 2;
@@ -137,8 +140,10 @@ export const PracticeViewport: React.FC<PracticeViewportProps> = ({
   });
   const debugFlagsRef = useRef<DebugOverlayFlags>(debugFlags);
 
-  // Shared PostgreSQL Template Store
+  // Shared PostgreSQL Template Store & Active Renderer Mode
   const { templates, templatesRef } = useUnitTemplates();
+  const rendererMode = useSettingsStore((s) => s.rendererMode);
+  const resolutionScale = useSettingsStore((s) => s.resolutionScale);
 
   // Decoupled Binary WebSocket Hook (5Hz React UI state + per-frame coalesced decode)
   const {
@@ -476,7 +481,7 @@ export const PracticeViewport: React.FC<PracticeViewportProps> = ({
     let viewW = 1;
     let viewH = 1;
 
-    const renderer: ViewportRenderer = new Canvas2DRenderer();
+    const renderer: ViewportRenderer = createViewportRenderer();
     renderer.init(canvas, { backgroundColor: '#050811' });
 
     const syncSize = () => {
@@ -602,25 +607,30 @@ export const PracticeViewport: React.FC<PracticeViewportProps> = ({
           : Math.min(2.5, Math.max(0, (currentTime - lastSnapTime) * 0.06 * simulationSpeedRef.current));
 
         if (controlledUnit) {
-          // Track authoritative server position smoothly without velocity extrapolation overshoot
-          const targetX = controlledUnit.pos.x;
-          const targetY = controlledUnit.pos.y;
+          // 20ms jitter-buffered interpolation eliminates Wi-Fi phase-drift micro-stutter
+          // without adding velocity extrapolation overshoot
+          const interpPilot = isPausedRef.current
+            ? null
+            : getInterpolatedUnitById(serverHistoryRef.current, controlledUnit.id, currentTime, 20);
+          const targetX = interpPilot ? interpPilot.x : controlledUnit.pos.x;
+          const targetY = interpPilot ? interpPilot.y : controlledUnit.pos.y;
+          const targetAngle = interpPilot ? interpPilot.angle : controlledUnit.angle;
 
           if (
             !isInitialized.current ||
             Math.hypot(targetX - renderPos.current.x, targetY - renderPos.current.y) > 220
           ) {
             renderPos.current = { x: targetX, y: targetY };
-            renderAngle.current = controlledUnit.angle;
+            renderAngle.current = targetAngle;
             if (isCameraLockedRef.current) {
               cameraPos.current = { x: targetX, y: targetY };
             }
             isInitialized.current = true;
           } else {
-            const lerpRate = 1.0 - Math.exp(-24.0 * dt);
+            const lerpRate = 1.0 - Math.exp(-32.0 * dt);
             renderPos.current.x += (targetX - renderPos.current.x) * lerpRate;
             renderPos.current.y += (targetY - renderPos.current.y) * lerpRate;
-            renderAngle.current = lerpAngleShort(renderAngle.current, controlledUnit.angle, lerpRate);
+            renderAngle.current = lerpAngleShort(renderAngle.current, targetAngle, lerpRate);
           }
 
           if (isCameraLockedRef.current) {
@@ -915,24 +925,12 @@ export const PracticeViewport: React.FC<PracticeViewportProps> = ({
           zoom: z,
         });
 
-        // 5. Throttled Tactical Radar Minimap (~12Hz instead of 60Hz)
+        // 5. Throttled Tactical Radar Minimap (~12Hz instead of 60Hz via shared radarRenderer module)
         if (currentTime - lastRadarDrawMs >= RADAR_REDRAW_INTERVAL_MS) {
           lastRadarDrawMs = currentTime;
           const radarCanvas = radarCanvasRef.current;
           const radarCtx = radarCanvas?.getContext('2d');
           if (radarCtx && radarCanvas) {
-            const rw = radarCanvas.width;
-            const rh = radarCanvas.height;
-
-            radarCtx.fillStyle = 'rgba(5, 8, 17, 0.95)';
-            radarCtx.fillRect(0, 0, rw, rh);
-            radarCtx.strokeStyle = '#a855f7';
-            radarCtx.lineWidth = 1.5;
-            radarCtx.strokeRect(0, 0, rw, rh);
-
-            const scaleX = rw / mapW;
-            const scaleY = rh / mapH;
-
             const isVisibleToPlayer = (x: number, y: number): boolean => {
               for (let j = 0; j < liveUnits.length; j++) {
                 const u = liveUnits[j];
@@ -947,77 +945,48 @@ export const PracticeViewport: React.FC<PracticeViewportProps> = ({
               return false;
             };
 
-            for (let j = 0; j < liveUnits.length; j++) {
-              const u = liveUnits[j];
-              if (u.isDestroyed || u.ownerId !== 'player' || u.type !== 'recon_probe') continue;
-              const rx = (u.id === activeId ? renderPos.current.x : u.pos.x) * scaleX;
-              const ry = (u.id === activeId ? renderPos.current.y : u.pos.y) * scaleY;
-              const probeSensorRange = templatesRef.current[u.type]?.sensorRange ?? 0;
-              const radiusPixels = probeSensorRange * scaleX;
-
-              radarCtx.beginPath();
-              radarCtx.arc(rx, ry, radiusPixels, 0, Math.PI * 2);
-              radarCtx.fillStyle = 'rgba(0, 243, 255, 0.04)';
-              radarCtx.fill();
-              radarCtx.strokeStyle = 'rgba(0, 243, 255, 0.25)';
-              radarCtx.lineWidth = 0.75;
-              radarCtx.stroke();
-            }
-
-            drawEnvObjectsOnRadar(radarCtx, liveEnvObjects, scaleX, scaleY);
-
+            const radarUnits: RadarUnit[] = [];
             for (let j = 0; j < liveUnits.length; j++) {
               const u = liveUnits[j];
               if (u.isDestroyed) continue;
               if (u.ownerId !== 'player' && !isVisibleToPlayer(u.pos.x, u.pos.y)) continue;
-
               const isControlled = u.id === activeId;
-              const rx = (isControlled ? renderPos.current.x : u.pos.x) * scaleX;
-              const ry = (isControlled ? renderPos.current.y : u.pos.y) * scaleY;
-              const weight = templatesRef.current[u.type]?.weightClass ?? 1;
-
-              const baseColor = isControlled
-                ? '#38bdf8'
-                : u.ownerId === 'player'
-                ? '#22c55e'
-                : '#ef4444';
-              radarCtx.fillStyle = baseColor;
-              radarCtx.strokeStyle = baseColor;
-              radarCtx.lineWidth = 1;
-
-              radarCtx.beginPath();
-              if (weight === 1) {
-                radarCtx.moveTo(rx, ry - 3.5);
-                radarCtx.lineTo(rx - 3, ry + 3);
-                radarCtx.lineTo(rx + 3, ry + 3);
-                radarCtx.closePath();
-                radarCtx.fill();
-              } else if (weight === 2) {
-                radarCtx.arc(rx, ry, 2.5, 0, Math.PI * 2);
-                radarCtx.fill();
-              } else if (weight === 3) {
-                radarCtx.rect(rx - 2.5, ry - 2.5, 5, 5);
-                radarCtx.fill();
-              } else if (weight === 4) {
-                radarCtx.moveTo(rx, ry - 4);
-                radarCtx.lineTo(rx + 3.5, ry);
-                radarCtx.lineTo(rx, ry + 4);
-                radarCtx.lineTo(rx - 3.5, ry);
-                radarCtx.closePath();
-                radarCtx.fill();
-              } else {
-                radarCtx.rect(rx - 4, ry - 4, 8, 8);
-                radarCtx.stroke();
-              }
+              const tmpl = templatesRef.current[u.type];
+              radarUnits.push({
+                x: isControlled ? renderPos.current.x : u.pos.x,
+                y: isControlled ? renderPos.current.y : u.pos.y,
+                weightClass: tmpl?.weightClass ?? 1,
+                affiliation: isControlled
+                  ? 'controlled'
+                  : u.ownerId === 'player'
+                  ? 'friendly'
+                  : 'enemy',
+                unitClass: u.type,
+                sensorRange: tmpl?.sensorRange ?? 0,
+              });
             }
 
-            const camViewW = (viewW / z) * scaleX;
-            const camViewH = (viewH / z) * scaleY;
-            const camViewX = cameraPos.current.x * scaleX - camViewW / 2;
-            const camViewY = cameraPos.current.y * scaleY - camViewH / 2;
-            radarCtx.strokeStyle = 'rgba(251, 191, 36, 0.55)';
-            radarCtx.lineWidth = 1;
-            radarCtx.strokeRect(camViewX, camViewY, camViewW, camViewH);
+            renderTacticalRadar(radarCtx, radarCanvas.width, radarCanvas.height, {
+              mapWidth: mapW,
+              mapHeight: mapH,
+              units: radarUnits,
+              envObjects: liveEnvObjects,
+              camera: {
+                centerX: cameraPos.current.x,
+                centerY: cameraPos.current.y,
+                viewWidth: viewW,
+                viewHeight: viewH,
+                zoom: z,
+              },
+              unitShapeMode: 'weight-symbols',
+              showReconBubbles: true,
+              borderColor: '#a855f7',
+              colors: {
+                controlled: '#38bdf8',
+                friendly: '#22c55e',
+                enemy: '#ef4444',
+              },
+            });
           }
         }
       } catch (err) {
@@ -1040,7 +1009,7 @@ export const PracticeViewport: React.FC<PracticeViewportProps> = ({
       window.removeEventListener('blur', onPanBlur);
       renderer.destroy();
     };
-  }, [consumeLatestSnapshot, getLatestSnapshotTimestamp, templatesRef, tickFlightInput, canvasToWorld]);
+  }, [rendererMode, resolutionScale, consumeLatestSnapshot, getLatestSnapshotTimestamp, templatesRef, tickFlightInput, canvasToWorld]);
 
   // Low-frequency (~5Hz) UI-only derivations from uiSocketState
   const allUnits = uiSocketState?.units || [];
@@ -1105,6 +1074,7 @@ export const PracticeViewport: React.FC<PracticeViewportProps> = ({
         )}
 
         <canvas
+          key={rendererMode}
           ref={canvasRef}
           onWheel={handleCanvasWheel}
           onMouseDown={handleCanvasMouseDown}

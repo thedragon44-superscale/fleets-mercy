@@ -139,8 +139,23 @@ isStealthed():boolean {
   return offset ? !!this.bb!.readInt8(this.bb_pos + offset) : false;
 }
 
+isBoss():boolean {
+  const offset = this.bb!.__offset(this.bb_pos, 46);
+  return offset ? !!this.bb!.readInt8(this.bb_pos + offset) : false;
+}
+
+isHarvester():boolean {
+  const offset = this.bb!.__offset(this.bb_pos, 48);
+  return offset ? !!this.bb!.readInt8(this.bb_pos + offset) : false;
+}
+
+shieldBase():number {
+  const offset = this.bb!.__offset(this.bb_pos, 50);
+  return offset ? this.bb!.readFloat32(this.bb_pos + offset) : 0.0;
+}
+
 static startSPUnit(builder:flatbuffers.Builder) {
-  builder.startObject(21);
+  builder.startObject(24);
 }
 
 static addId(builder:flatbuffers.Builder, idOffset:flatbuffers.Offset) {
@@ -225,6 +240,18 @@ static addCurrentBountyCents(builder:flatbuffers.Builder, currentBountyCents:big
 
 static addIsStealthed(builder:flatbuffers.Builder, isStealthed:boolean) {
   builder.addFieldInt8(20, +isStealthed, +false);
+}
+
+static addIsBoss(builder:flatbuffers.Builder, isBoss:boolean) {
+  builder.addFieldInt8(21, +isBoss, +false);
+}
+
+static addIsHarvester(builder:flatbuffers.Builder, isHarvester:boolean) {
+  builder.addFieldInt8(22, +isHarvester, +false);
+}
+
+static addShieldBase(builder:flatbuffers.Builder, shieldBase:number) {
+  builder.addFieldFloat32(23, shieldBase, 0.0);
 }
 
 static endSPUnit(builder:flatbuffers.Builder):flatbuffers.Offset {

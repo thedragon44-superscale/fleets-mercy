@@ -1,32 +1,38 @@
 // src/components/casino/CasinoLobby.tsx
+// Player-facing Casino Suite Hub: choose a casino game to play, view rules & payouts, and track your wallet ledger.
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { SPConfigResponse, fetchSPConfig } from '../../services/clusterService';
 import {
   LedgerEntry,
   PlayerSession,
-  WalletSummary,
-  adminAdjustWallet,
-  adminListPlayers,
   fetchWallet,
   formatCents,
 } from '../../services/walletService';
-import { SpawnPoolManagerPanel } from './SpawnPoolManagerPanel';
+import { MenuHeader } from '../common/MenuHeader';
+import { MenuSpaceBackdrop } from '../common/MenuSpaceBackdrop';
+import {
+  IconArrowRight,
+  IconBook,
+  IconCasino,
+  IconCrown,
+  IconRefresh,
+  IconWallet,
+} from '../common/TacticalIcons';
+import { SpacePiratesRulesModal } from './spacePirates/SpacePiratesRulesModal';
+import { WalletLedgerPanel } from './WalletLedgerPanel';
+import flagshipImg from '../../assets/flagship.png';
 
 export interface CasinoLobbyProps {
   player: PlayerSession;
   onBalanceSync: (balanceCents: number) => void;
   onOpenSpacePirates: (tableId: string) => void;
-  onOpenMapBuilder: () => void;
   onBackToMenu: () => void;
 }
-
-const QUICK_MINT_PRESETS_CENTS = [1000, 5000, 10000, 50000];
 
 export const CasinoLobby: React.FC<CasinoLobbyProps> = ({
   player,
   onBalanceSync,
   onOpenSpacePirates,
-  onOpenMapBuilder,
   onBackToMenu,
 }) => {
   const [config, setConfig] = useState<SPConfigResponse | null>(null);
@@ -34,16 +40,7 @@ export const CasinoLobby: React.FC<CasinoLobbyProps> = ({
   const [balanceCents, setBalanceCents] = useState<number>(player.balanceCents);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
-
-  // house_admin Minting Drawer state
-  const [adminDrawerOpen, setAdminDrawerOpen] = useState<boolean>(false);
-  const [allPlayers, setAllPlayers] = useState<WalletSummary[]>([]);
-  const [targetUsername, setTargetUsername] = useState<string>(player.username);
-  const [amountDollars, setAmountDollars] = useState<string>('50.00');
-  const [adminNote, setAdminNote] = useState<string>('House credit issue');
-  const [adminBusy, setAdminBusy] = useState<boolean>(false);
-  const [adminStatus, setAdminStatus] = useState<string | null>(null);
-  const [adminError, setAdminError] = useState<string | null>(null);
+  const [rulesModalOpen, setRulesModalOpen] = useState<boolean>(false);
 
   const isAdmin = player.role === 'house_admin';
 
@@ -53,452 +50,203 @@ export const CasinoLobby: React.FC<CasinoLobbyProps> = ({
     try {
       const [walletRes, spCfg] = await Promise.all([
         fetchWallet(player.id),
-        fetchSPConfig(),
+        fetchSPConfig('sp-table-1'),
       ]);
       setBalanceCents(walletRes.wallet.balanceCents);
       onBalanceSync(walletRes.wallet.balanceCents);
       setLedger(walletRes.ledger);
       setConfig(spCfg);
-
-      if (isAdmin) {
-        const list = await adminListPlayers(player.id);
-        setAllPlayers(list);
-      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load casino hub data');
+      setError(err instanceof Error ? err.message : 'Failed to load Casino Suite data');
     } finally {
       setLoading(false);
     }
-  }, [player.id, isAdmin, onBalanceSync]);
+  }, [player.id, onBalanceSync]);
 
   useEffect(() => {
     refreshLobbyData();
   }, [refreshLobbyData]);
 
-  const maxBossPayoutCents = useMemo(() => {
-    if (!config) return 0;
-    const boss = config.units['house_boss:flagship'];
-    const maxMult = Math.max(...(config.ruleset.allowedMultipliers || [1]));
-    return boss ? boss.baseBountyCents * maxMult : 0;
+  const { maxBossPayoutCents, enabledPlayerUnitsCount } = useMemo(() => {
+    if (!config) return { maxBossPayoutCents: 0, enabledPlayerUnitsCount: 0 };
+    const allUnits = Object.values(config.units || {}).filter((u) => u.isEnabled);
+    const bosses = allUnits.filter((u) => u.factionRole === 'house_boss');
+    const maxBossBase = bosses.reduce((m, u) => Math.max(m, u.baseBountyCents), 0);
+    const maxMult = Math.max(...(config.ruleset.allowedMultipliers || [1]), 1);
+    return {
+      maxBossPayoutCents: maxBossBase * maxMult,
+      enabledPlayerUnitsCount: allUnits.filter((u) => u.factionRole === 'player').length,
+    };
   }, [config]);
 
-  const parseDollarsToCents = (raw: string): number => {
-    const cleaned = raw.replace(/[^0-9.]/g, '');
-    if (!cleaned) return 0;
-    const parts = cleaned.split('.');
-    const whole = parseInt(parts[0] || '0', 10) || 0;
-    const fracStr = (parts[1] || '').padEnd(2, '0').slice(0, 2);
-    const frac = parseInt(fracStr, 10) || 0;
-    return whole * 100 + frac;
-  };
-
-  const handleAdminAdjust = async (direction: 1 | -1, overrideCents?: number) => {
-    setAdminError(null);
-    setAdminStatus(null);
-    const cents = overrideCents ?? parseDollarsToCents(amountDollars);
-    if (cents <= 0) {
-      setAdminError('Enter a positive dollar amount.');
-      return;
-    }
-    const target = targetUsername.trim();
-    if (!target) {
-      setAdminError('Select or enter a target username.');
-      return;
-    }
-
-    setAdminBusy(true);
-    try {
-      const res = await adminAdjustWallet({
-        adminPlayerId: player.id,
-        targetUsername: target,
-        deltaCents: direction * cents,
-        note: adminNote.trim() || (direction > 0 ? 'House mint' : 'House revoke'),
-      });
-      setAdminStatus(
-        `${direction > 0 ? 'Minted' : 'Revoked'} ${formatCents(cents)} for ${target} → New balance: ${formatCents(res.balanceCents)}`
-      );
-      await refreshLobbyData();
-    } catch (err) {
-      setAdminError(err instanceof Error ? err.message : 'Adjustment failed');
-    } finally {
-      setAdminBusy(false);
-    }
-  };
-
   return (
-    <div className="fixed inset-0 w-screen h-screen bg-[#070b14] text-slate-100 font-mono flex flex-col overflow-hidden select-none">
-      {/* Top Header */}
-      <header className="shrink-0 px-6 py-4 bg-slate-950 border-b border-slate-800 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-4">
-          <button
-            type="button"
-            onClick={onBackToMenu}
-            className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold uppercase cursor-pointer"
-          >
-            &larr; Command Menu
-          </button>
-          <div>
-            <h1 className="text-lg font-black uppercase tracking-wider text-amber-400 leading-tight">
-              Fleet&apos;s Mercy — Casino Suite
-            </h1>
-            <p className="text-[11px] text-slate-400">
-              Everyone vs. The House · Live PostgreSQL Wallets
-            </p>
-          </div>
-        </div>
+    <div className="fixed inset-0 w-screen h-screen bg-[#050811] text-slate-100 flex flex-col overflow-hidden select-none">
+      <MenuSpaceBackdrop accentTint="amber" />
 
-        <div className="flex items-center gap-3">
-          <div className="px-3.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-right">
-            <div className="flex items-center justify-end gap-2">
-              <span className="text-[10px] text-slate-400 font-bold">{player.username}</span>
-              {isAdmin && (
-                <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-amber-300 text-[9px] font-black uppercase">
-                  HOUSE ADMIN
-                </span>
-              )}
+      <MenuHeader
+        title="Fleet's Mercy — Casino Suite"
+        subtitle="Select a Casino Game · Everyone vs. The House"
+        accent="amber"
+        icon={<IconCasino size={18} />}
+        backLabel="Command Bridge"
+        onBack={onBackToMenu}
+        rightSlot={
+          <>
+            <div className="px-3.5 py-1.5 rounded-xl glass-recessed flex items-center gap-3">
+              <div className="w-7 h-7 rounded-lg bg-emerald-500/12 border border-emerald-400/30 text-emerald-300 flex items-center justify-center">
+                <IconWallet size={14} />
+              </div>
+              <div className="text-right">
+                <div className="flex items-center justify-end gap-1.5">
+                  <span className="text-[10px] font-semibold text-slate-300">
+                    {player.username}
+                  </span>
+                  {isAdmin && (
+                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-400/45 text-amber-300 text-[9px] font-mono font-bold uppercase">
+                      <IconCrown size={9} />
+                      Admin
+                    </span>
+                  )}
+                </div>
+                <div className="font-mono text-sm font-bold text-emerald-300 leading-tight">
+                  {formatCents(balanceCents)}
+                </div>
+              </div>
             </div>
-            <div className="text-base font-black text-emerald-400">
-              {formatCents(balanceCents)}
-            </div>
-          </div>
 
-          {isAdmin && (
             <button
               type="button"
-              onClick={() => setAdminDrawerOpen((o) => !o)}
-              className={`px-3.5 py-2.5 rounded-lg text-xs font-black uppercase tracking-wider border cursor-pointer transition ${
-                adminDrawerOpen
-                  ? 'bg-amber-400 text-slate-950 border-amber-300'
-                  : 'bg-amber-500/15 hover:bg-amber-500/30 text-amber-300 border-amber-500/50'
-              }`}
+              onClick={refreshLobbyData}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.1] text-slate-200 text-xs font-semibold cursor-pointer transition"
             >
-              House Treasury
+              <IconRefresh size={13} className={loading ? 'animate-spin' : ''} />
+              <span className="hidden sm:inline">Refresh</span>
             </button>
-          )}
+          </>
+        }
+      />
 
-          <button
-            type="button"
-            onClick={refreshLobbyData}
-            className="px-3 py-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold uppercase cursor-pointer"
-          >
-            Refresh
-          </button>
-        </div>
-      </header>
-
-      {/* Main Content + Optional Admin Drawer */}
-      <div className="flex-1 min-h-0 flex overflow-hidden">
-        <main className="flex-1 overflow-y-auto p-6 flex flex-col gap-6">
+      <main className="relative z-10 flex-1 min-h-0 overflow-y-auto casino-scroll @container">
+        <div className="max-w-6xl mx-auto w-full px-5 py-5 flex flex-col gap-5 animate-menu-in">
           {error && (
-            <div className="p-3 rounded-lg bg-rose-500/15 border border-rose-500/50 text-rose-300 text-xs">
+            <div className="shrink-0 p-3 rounded-xl bg-rose-500/12 border border-rose-400/45 text-rose-200 text-xs font-mono">
               {error}
             </div>
           )}
 
-          {/* Space Pirates Pit #1 Card */}
-          <section className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            {/* Space Pirates Pit #1 */}
-            <div className="p-5 rounded-xl bg-gradient-to-br from-slate-900 to-slate-950 border border-cyan-500/40 shadow-xl flex flex-col justify-between gap-4">
-              <div>
-                <div className="flex items-center justify-between gap-2 mb-2">
-                  <span className="px-2 py-0.5 rounded bg-cyan-500/15 border border-cyan-400/40 text-cyan-300 text-[10px] font-black uppercase">
-                    60Hz Multiplayer Raid · 4 Seats
-                  </span>
-                  <span className="text-[11px] font-bold text-emerald-400">LIVE</span>
-                </div>
-                <h2 className="text-xl font-black text-white uppercase tracking-wide mb-1">
-                  Space Pirates — Pit #1
-                </h2>
-                <p className="text-xs text-slate-400 leading-relaxed mb-4">
-                  Deploy autonomous 1W–5W strike fleets from your corner base, use drifting
-                  celestial hazards as cover, and land the killing blow on cargo-laden House
-                  harvesters and the Jackpot Flagship Boss.
-                </p>
+          {/* Game Selection + Personal Wallet Ledger */}
+          <section className="grid grid-cols-1 @4xl:grid-cols-12 gap-5 items-start">
+            {/* Left: Available Casino Games */}
+            <div className="@4xl:col-span-7 flex flex-col gap-4">
+              <div className="flex items-center justify-between px-0.5">
+                <span className="text-[10px] font-mono font-bold uppercase tracking-[0.16em] text-amber-300/90">
+                  Available Casino Games
+                </span>
+                <span className="text-[10px] font-mono text-slate-500">
+                  More House Games Coming Soon
+                </span>
+              </div>
 
-                {config && (
-                  <div className="grid grid-cols-3 gap-2 p-3 rounded-lg bg-slate-950/80 border border-slate-800 text-center text-xs">
-                    <div>
-                      <div className="text-[9px] uppercase text-slate-500">Multipliers</div>
-                      <div className="font-bold text-cyan-300">
-                        {config.ruleset.allowedMultipliers.map((m) => `${m}x`).join(' · ')}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[9px] uppercase text-slate-500">Arena</div>
-                      <div className="font-bold text-slate-200">
-                        {config.ruleset.arenaWidth}×{config.ruleset.arenaHeight}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[9px] uppercase text-slate-500">Max Boss Payout</div>
-                      <div className="font-bold text-amber-300">
-                        {formatCents(maxBossPayoutCents)}
-                      </div>
-                    </div>
+              {/* Game Card 1: Space Pirates */}
+              <div className="relative overflow-hidden p-5 sm:p-6 rounded-2xl glass-panel-elevated tactical-corners tactical-corners-amber flex flex-col justify-between gap-4">
+                <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_65%_75%_at_90%_15%,rgba(34,211,238,0.12),transparent_60%),radial-gradient(ellipse_55%_65%_at_15%_90%,rgba(251,191,36,0.1),transparent_60%)]" />
+                <img
+                  src={flagshipImg}
+                  alt=""
+                  aria-hidden="true"
+                  className="pointer-events-none absolute -right-2 top-5 w-28 h-28 object-contain rotate-[58deg] opacity-25 drop-shadow-[0_0_20px_rgba(251,191,36,0.4)]"
+                />
+
+                <div className="relative z-10">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                    <span className="px-2.5 py-0.5 rounded-full bg-cyan-500/12 border border-cyan-400/35 text-cyan-300 text-[10px] font-mono font-bold uppercase tracking-[0.12em]">
+                      60Hz Multiplayer Raid · 4 Seats
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 text-[10px] font-mono font-bold text-emerald-300">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                      TABLE LIVE
+                    </span>
                   </div>
-                )}
-              </div>
 
-              <button
-                type="button"
-                onClick={() => onOpenSpacePirates('sp-table-1')}
-                className="w-full py-3 rounded-lg bg-gradient-to-r from-cyan-400 to-sky-500 hover:from-cyan-300 hover:to-sky-400 text-slate-950 font-black text-sm uppercase tracking-wider cursor-pointer transition shadow-lg"
-              >
-                Enter Space Pirates Pit #1 &rarr;
-              </button>
-            </div>
+                  <h2 className="font-display text-2xl sm:text-3xl font-bold text-white uppercase tracking-[0.07em] mb-1.5">
+                    Space Pirates — Pit #1
+                  </h2>
+                  <p className="text-xs sm:text-sm text-slate-300/90 leading-relaxed mb-4 max-w-lg">
+                    Deploy autonomous strike fleets from your corner bay, outmaneuver drifting
+                    celestial hazards, and claim last-hit bounties from House harvesters, escorts,
+                    and the Jackpot Flagship Boss.
+                  </p>
 
-            {/* Bounty Resource Reference & Quick Link to Universal Map Builder */}
-            <div className="p-5 rounded-xl bg-gradient-to-br from-slate-900 to-slate-950 border border-slate-800 shadow-xl flex flex-col justify-between gap-4">
-              <div>
-                <div className="flex items-center justify-between gap-2 mb-2">
-                  <span className="px-2 py-0.5 rounded bg-sky-500/15 border border-sky-400/40 text-sky-300 text-[10px] font-black uppercase">
-                    Resource Bounty Table
-                  </span>
+                  {config && (
+                    <div className="grid grid-cols-3 gap-2 p-3 rounded-xl glass-recessed text-center">
+                      <div>
+                        <div className="text-[9px] font-mono uppercase tracking-wider text-slate-400">
+                          Multipliers
+                        </div>
+                        <div className="font-mono text-xs font-bold text-cyan-300 mt-0.5">
+                          {config.ruleset.allowedMultipliers.map((m) => `${m}x`).join(' · ')}
+                        </div>
+                      </div>
+                      <div className="border-x border-white/[0.07] px-2">
+                        <div className="text-[9px] font-mono uppercase tracking-wider text-slate-400">
+                          Deployable Hulls
+                        </div>
+                        <div className="font-mono text-xs font-bold text-slate-100 mt-0.5">
+                          {enabledPlayerUnitsCount} Classes
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[9px] font-mono uppercase tracking-wider text-slate-400">
+                          Max Boss Payout
+                        </div>
+                        <div className="font-mono text-xs font-bold text-amber-300 mt-0.5">
+                          {formatCents(maxBossPayoutCents)}
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
-                <h2 className="text-lg font-black text-white uppercase tracking-wide mb-1">
-                  Harvestable Cargo Bounties
-                </h2>
-                <p className="text-xs text-slate-400 leading-relaxed mb-4">
-                  House harvesters scale their live bounty as they mine unlimited celestial nodes.
-                  Customize active drifting blueprints below or author new objects in the Universal Map Builder.
-                </p>
 
-                {config && (
-                  <div className="flex flex-wrap gap-2">
-                    {Object.values(config.resources)
-                      .sort((a, b) => a.enumCode - b.enumCode)
-                      .map((r) => (
-                        <span
-                          key={r.resourceKey}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-slate-950 border border-slate-800 text-[11px]"
-                        >
-                          <span
-                            className="w-2 h-2 rounded-full"
-                            style={{ backgroundColor: r.colorHex }}
-                          />
-                          <span className="text-slate-200 font-bold">{r.displayName}</span>
-                          <span className="text-emerald-400">
-                            {formatCents(r.maxCargoBountyCents)}
-                          </span>
-                        </span>
-                      ))}
-                  </div>
-                )}
-              </div>
-
-              <button
-                type="button"
-                onClick={onOpenMapBuilder}
-                className="w-full py-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-sky-500/40 text-sky-300 font-black text-xs uppercase tracking-wider cursor-pointer transition"
-              >
-                Open Universal Map Builder (Blueprints) &rarr;
-              </button>
-            </div>
-          </section>
-
-          {/* Lightweight Customizable Spawn Pool Manager (sp_env_pool) */}
-          <SpawnPoolManagerPanel
-            rulesetId={config?.ruleset?.rulesetId || 1}
-            onOpenUniversalMapBuilder={onOpenMapBuilder}
-          />
-
-          {/* Recent Wallet Audit Ledger */}
-          <section className="rounded-xl bg-slate-950 border border-slate-800 overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
-              <h3 className="text-xs font-black uppercase tracking-wider text-slate-300">
-                Recent Wallet Ledger ({ledger.length})
-              </h3>
-              <span className="text-[10px] text-slate-500">Immutable PostgreSQL Audit Trail</span>
-            </div>
-
-            {loading ? (
-              <div className="p-6 text-center text-xs text-slate-500">Loading wallet ledger...</div>
-            ) : ledger.length === 0 ? (
-              <div className="p-6 text-center text-xs text-slate-500">
-                No ledger transactions yet.
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-900/80 text-[10px] uppercase text-slate-400 border-b border-slate-800">
-                    <tr>
-                      <th className="px-4 py-2">Type</th>
-                      <th className="px-4 py-2">Delta</th>
-                      <th className="px-4 py-2">Balance After</th>
-                      <th className="px-4 py-2">Note</th>
-                      <th className="px-4 py-2 text-right">Time</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800/70">
-                    {ledger.map((row) => (
-                      <tr key={row.ledgerId} className="hover:bg-slate-900/40">
-                        <td className="px-4 py-2 font-bold text-slate-200">{row.entryType}</td>
-                        <td
-                          className={`px-4 py-2 font-black ${
-                            row.deltaCents > 0
-                              ? 'text-emerald-400'
-                              : row.deltaCents < 0
-                              ? 'text-rose-400'
-                              : 'text-amber-300'
-                          }`}
-                        >
-                          {row.deltaCents > 0 ? '+' : ''}
-                          {formatCents(row.deltaCents)}
-                        </td>
-                        <td className="px-4 py-2 text-slate-300">
-                          {formatCents(row.balanceAfterCents)}
-                        </td>
-                        <td className="px-4 py-2 text-slate-400">{row.note || '—'}</td>
-                        <td className="px-4 py-2 text-right text-slate-500 text-[11px]">
-                          {new Date(row.createdAt).toLocaleTimeString()}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </section>
-        </main>
-
-        {/* House Admin Minting & Revoking Drawer */}
-        {isAdmin && adminDrawerOpen && (
-          <aside className="w-96 shrink-0 h-full bg-slate-950 border-l border-amber-500/40 flex flex-col overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
-              <div>
-                <h3 className="text-xs font-black uppercase tracking-wider text-amber-400">
-                  House Admin Treasury
-                </h3>
-                <p className="text-[10px] text-slate-500">
-                  Mint or revoke real wallet funds (atomic ledger)
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setAdminDrawerOpen(false)}
-                className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-300 cursor-pointer"
-              >
-                Close
-              </button>
-            </div>
-
-            <div className="p-4 border-b border-slate-800 flex flex-col gap-3 text-xs">
-              <div>
-                <label className="block text-[10px] uppercase text-slate-400 font-bold mb-1">
-                  Target Username
-                </label>
-                <input
-                  type="text"
-                  value={targetUsername}
-                  onChange={(e) => setTargetUsername(e.target.value)}
-                  className="w-full px-2.5 py-2 rounded bg-slate-900 border border-slate-700 text-slate-100"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[10px] uppercase text-slate-400 font-bold mb-1">
-                  Amount (USD)
-                </label>
-                <input
-                  type="text"
-                  value={amountDollars}
-                  onChange={(e) => setAmountDollars(e.target.value)}
-                  placeholder="50.00"
-                  className="w-full px-2.5 py-2 rounded bg-slate-900 border border-slate-700 text-emerald-300 font-bold"
-                />
-                <div className="grid grid-cols-4 gap-1.5 mt-2">
-                  {QUICK_MINT_PRESETS_CENTS.map((preset) => (
-                    <button
-                      key={preset}
-                      type="button"
-                      disabled={adminBusy}
-                      onClick={() => handleAdminAdjust(1, preset)}
-                      className="py-1 rounded bg-emerald-500/15 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold cursor-pointer"
-                    >
-                      +{formatCents(preset)}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-[10px] uppercase text-slate-400 font-bold mb-1">
-                  Audit Note
-                </label>
-                <input
-                  type="text"
-                  value={adminNote}
-                  onChange={(e) => setAdminNote(e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded bg-slate-900 border border-slate-700 text-slate-200"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  disabled={adminBusy}
-                  onClick={() => handleAdminAdjust(1)}
-                  className="py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 font-black uppercase text-xs cursor-pointer"
-                >
-                  Mint Funds
-                </button>
-                <button
-                  type="button"
-                  disabled={adminBusy}
-                  onClick={() => handleAdminAdjust(-1)}
-                  className="py-2 rounded-lg bg-rose-600/20 hover:bg-rose-600/40 disabled:opacity-40 border border-rose-500/50 text-rose-300 font-black uppercase text-xs cursor-pointer"
-                >
-                  Revoke Funds
-                </button>
-              </div>
-
-              {adminError && (
-                <div className="p-2 rounded bg-rose-500/15 border border-rose-500/50 text-rose-300 text-[11px]">
-                  {adminError}
-                </div>
-              )}
-              {adminStatus && (
-                <div className="p-2 rounded bg-emerald-500/15 border border-emerald-500/50 text-emerald-300 text-[11px]">
-                  {adminStatus}
-                </div>
-              )}
-            </div>
-
-            {/* All Player Wallets List */}
-            <div className="flex-1 overflow-y-auto p-3 flex flex-col gap-1.5">
-              <div className="text-[10px] uppercase font-bold text-slate-500 px-1 mb-1">
-                Registered Accounts ({allPlayers.length}) — Click to Target
-              </div>
-              {allPlayers.map((w) => {
-                const selected = w.username === targetUsername;
-                return (
+                <div className="relative z-10 flex flex-wrap items-center gap-2.5">
                   <button
-                    key={w.playerId}
                     type="button"
-                    onClick={() => setTargetUsername(w.username)}
-                    className={`w-full text-left px-3 py-2 rounded-lg border flex items-center justify-between cursor-pointer transition ${
-                      selected
-                        ? 'bg-amber-500/15 border-amber-400'
-                        : 'bg-slate-900/70 border-slate-800 hover:border-slate-600'
-                    }`}
+                    onClick={() => onOpenSpacePirates('sp-table-1')}
+                    className="flex-1 min-w-[200px] py-2.5 px-4 rounded-xl bg-gradient-to-r from-cyan-400 to-sky-400 hover:from-cyan-300 hover:to-sky-300 text-slate-950 font-display text-sm font-bold uppercase tracking-[0.14em] inline-flex items-center justify-center gap-2 cursor-pointer transition-all shadow-[0_8px_24px_rgba(34,211,238,0.25)] active:scale-[0.99]"
                   >
-                    <div>
-                      <div className="text-xs font-bold text-slate-100">{w.username}</div>
-                      <div className="text-[10px] text-slate-500">
-                        ID #{w.playerId} · {w.role}
-                      </div>
-                    </div>
-                    <div className="text-xs font-black text-emerald-400">
-                      {formatCents(w.balanceCents)}
-                    </div>
+                    <span>Play Space Pirates</span>
+                    <IconArrowRight size={15} />
                   </button>
-                );
-              })}
+
+                  <button
+                    type="button"
+                    onClick={() => setRulesModalOpen(true)}
+                    className="py-2.5 px-4 rounded-xl bg-amber-500/12 hover:bg-amber-500/24 border border-amber-400/40 text-amber-200 font-display text-xs font-bold uppercase tracking-[0.12em] inline-flex items-center justify-center gap-1.5 cursor-pointer transition"
+                  >
+                    <IconBook size={14} />
+                    <span>Rules &amp; Units</span>
+                  </button>
+                </div>
+              </div>
             </div>
-          </aside>
-        )}
-      </div>
+
+            {/* Right: Personal Wallet Ledger */}
+            <div className="@4xl:col-span-5 flex flex-col gap-4">
+              <div className="flex items-center justify-between px-0.5">
+                <span className="text-[10px] font-mono font-bold uppercase tracking-[0.16em] text-emerald-300/90">
+                  Your Transaction History
+                </span>
+              </div>
+              <WalletLedgerPanel ledger={ledger} loading={loading} />
+            </div>
+          </section>
+        </div>
+      </main>
+
+      <SpacePiratesRulesModal
+        open={rulesModalOpen}
+        onClose={() => setRulesModalOpen(false)}
+        config={config}
+      />
     </div>
   );
 };

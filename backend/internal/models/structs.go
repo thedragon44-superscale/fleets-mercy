@@ -23,6 +23,7 @@ type SaveLoadoutRequest struct {
 	Squad2           json.RawMessage `json:"squad2"`
 	Squad3           json.RawMessage `json:"squad3"`
 	Squad4           json.RawMessage `json:"squad4"`
+	TacticalConfig   json.RawMessage `json:"tacticalConfig,omitempty"`
 }
 
 type PlayerLoadout struct {
@@ -35,6 +36,7 @@ type PlayerLoadout struct {
 	Squad2           json.RawMessage `json:"squad2"`
 	Squad3           json.RawMessage `json:"squad3"`
 	Squad4           json.RawMessage `json:"squad4"`
+	TacticalConfig   json.RawMessage `json:"tacticalConfig,omitempty"`
 }
 
 type Vector2D struct {

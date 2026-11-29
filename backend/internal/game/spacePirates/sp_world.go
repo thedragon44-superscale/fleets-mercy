@@ -6,6 +6,7 @@ import (
 
 	"space-tactics-server/internal/game/envphysics"
 	SpacePirates "space-tactics-server/internal/generated/SpacePirates"
+	"space-tactics-server/internal/models"
 )
 
 // WorldState wraps the shared envphysics.World for Space Pirates alongside Cryo Flak clouds.
@@ -17,8 +18,8 @@ type WorldState struct {
 	nextCloudID uint32
 }
 
-func NewWorldState(arenaW, arenaH float64) *WorldState {
-	envWorld := envphysics.NewDynamicWorld(arenaW, arenaH)
+func NewWorldState(arenaW, arenaH float64, targetClusterCount int, resources map[string]models.SPResource) *WorldState {
+	envWorld := envphysics.NewDynamicWorldWithSnapshot(arenaW, arenaH, targetClusterCount, resources)
 	return &WorldState{
 		ArenaWidth:  envWorld.ArenaWidth,
 		ArenaHeight: envWorld.ArenaHeight,
@@ -83,25 +84,35 @@ func (w *WorldState) HasLineOfSight(a, b Vec2) bool {
 
 // --- CRYO FLAK CLOUDS ---
 
-func (w *WorldState) SpawnCryoCloud(ownerID string, seatIdx int8, pos Vec2, radius float64, durationTicks int, slowFactor float64, totalDamage float64, mult uint8) {
+func (w *WorldState) SpawnCryoCloud(ownerID string, seatIdx int8, pos Vec2, radius float64, durationTicks int, slowFactor float64, totalDamage float64, cloudBudgetCents float64, mult uint8) {
 	if durationTicks <= 0 {
 		durationTicks = 360
 	}
 	if radius <= 0 {
 		radius = 85.0
 	}
+	activeWindow := 120.0
+	if float64(durationTicks) < activeWindow {
+		activeWindow = float64(durationTicks)
+	}
+	budgetPerTick := 0.0
+	if cloudBudgetCents > 0 && activeWindow > 0 {
+		budgetPerTick = cloudBudgetCents / activeWindow
+	}
 	w.nextCloudID++
 	w.CryoClouds = append(w.CryoClouds, &CryoCloud{
-		ID:             w.nextCloudID,
-		OwnerID:        ownerID,
-		SeatIndex:      seatIdx,
-		Pos:            pos,
-		Radius:         radius,
-		RemainingTicks: uint16(durationTicks),
-		MaxTicks:       uint16(durationTicks),
-		SlowFactor:     slowFactor,
-		DamagePerTick:  totalDamage / float64(durationTicks),
-		BetMultiplier:  mult,
+		ID:                   w.nextCloudID,
+		OwnerID:              ownerID,
+		SeatIndex:            seatIdx,
+		Pos:                  pos,
+		Radius:               radius,
+		RemainingTicks:       uint16(durationTicks),
+		MaxTicks:             uint16(durationTicks),
+		SlowFactor:           slowFactor,
+		DamagePerTick:        totalDamage / float64(durationTicks),
+		RemainingBudgetCents: cloudBudgetCents,
+		BudgetPerActiveTick:  budgetPerTick,
+		BetMultiplier:        mult,
 	})
 }
 

@@ -1,22 +1,32 @@
 // src/App.tsx
 import { useState, useEffect, useCallback } from 'react';
 import { LoginScreen } from './components/system/LoginScreen';
+import { MainMenu } from './components/system/MainMenu';
 import { GarageDashboard } from './components/garage/GarageDashboard';
 import { PracticeViewport } from './components/sandbox/PracticeViewport';
 import { DeveloperSettingsDashboard } from './components/system/DeveloperSettingsDashboard';
 import { TdmUnitSelectionScreen } from './components/teamDeathMatch/unitSelection';
 import { TdmViewport } from './components/teamDeathMatch/tdmViewport';
 import { CasinoLobby } from './components/casino/CasinoLobby';
+import { CasinoAdminDashboard } from './components/casino/admin/CasinoAdminDashboard';
 import { SpacePiratesTableView } from './components/casino/spacePirates/SpacePiratesTableView';
+import { BasicMatchViewport } from './components/basicMatch/BasicMatchViewport';
+import {
+  BasicMatchLoadoutSelect,
+  SelectedBasicMatchLoadout,
+} from './components/basicMatch/BasicMatchLoadoutSelect';
 import { MapBuilderTab, UniversalMapBuilder } from './components/mapBuilder/UniversalMapBuilder';
 import { MapPickerModal } from './components/common/MapPickerModal';
-import { fetchWallet, formatCents, PlayerSession } from './services/walletService';
+import { fetchWallet, PlayerSession, setAuthToken } from './services/walletService';
 import { refreshUnitTemplates } from './hooks/useUnitTemplates';
 
 export type AppView =
   | 'login'
   | 'main-menu'
   | 'garage'
+  | 'basic-match-loadout-select'
+  | 'basic-match-map-select'
+  | 'basic-match'
   | 'sandbox-map-select'
   | 'sandbox-mode'
   | 'developer-settings'
@@ -24,6 +34,7 @@ export type AppView =
   | 'tdm-map-select'
   | 'tdm-viewport'
   | 'casino-lobby'
+  | 'casino-admin'
   | 'space-pirates'
   | 'universal-map-builder';
 
@@ -40,21 +51,31 @@ export default function App() {
   const [activeCasinoTableId, setActiveCasinoTableId] = useState<string>('sp-table-1');
   const [mapBuilderInitialTab, setMapBuilderInitialTab] = useState<MapBuilderTab>('composer');
 
-  // TDM State Management
+  // TDM & Basic Match Pre-Launch State
   const [tdmPilotedUnit, setTdmPilotedUnit] = useState<string>('viper_interceptor');
   const [tdmCustomPool, setTdmCustomPool] = useState<string[]>([]);
+  const [basicMatchLoadoutSlot, setBasicMatchLoadoutSlot] = useState<number>(1);
+  const [basicMatchLoadoutMeta, setBasicMatchLoadoutMeta] =
+    useState<SelectedBasicMatchLoadout | null>(null);
 
   useEffect(() => {
     const savedUser = localStorage.getItem('spacetactics_user');
     if (savedUser) {
       try {
         const parsed = JSON.parse(savedUser);
+        if (typeof parsed?.token !== 'string' || !parsed.token.trim()) {
+          localStorage.removeItem('spacetactics_user');
+          setAuthToken(null);
+          return;
+        }
+        setAuthToken(parsed.token);
         const restored: PlayerSession = {
           id: parsed.id,
           username: parsed.username,
           role: parsed.role === 'house_admin' ? 'house_admin' : 'player',
           walletId: parsed.walletId,
           balanceCents: typeof parsed.balanceCents === 'number' ? parsed.balanceCents : 0,
+          token: parsed.token,
         };
         setPlayer(restored);
         setView('main-menu');
@@ -68,15 +89,22 @@ export default function App() {
               role: wallet.role,
               walletId: wallet.walletId,
               balanceCents: wallet.balanceCents,
+              token: restored.token,
             };
             localStorage.setItem('spacetactics_user', JSON.stringify(synced));
             setPlayer(synced);
           })
-          .catch(() => {
-            // Keep restored session if backend is temporarily unreachable
+          .catch((err: Error & { status?: number }) => {
+            if (err?.status === 401 || err?.status === 403) {
+              localStorage.removeItem('spacetactics_user');
+              setAuthToken(null);
+              setPlayer(null);
+              setView('login');
+            }
           });
       } catch {
         localStorage.removeItem('spacetactics_user');
+        setAuthToken(null);
       }
     }
   }, []);
@@ -89,6 +117,7 @@ export default function App() {
   }, [player]);
 
   const handleLoginSuccess = (user: PlayerSession) => {
+    setAuthToken(user.token || null);
     setPlayer(user);
     setView('main-menu');
   };
@@ -104,6 +133,7 @@ export default function App() {
 
   const handleLogout = () => {
     localStorage.removeItem('spacetactics_user');
+    setAuthToken(null);
     setPlayer(null);
     setView('login');
   };
@@ -117,81 +147,15 @@ export default function App() {
     return <LoginScreen onLoginSuccess={handleLoginSuccess} />;
   }
 
-  // Unified Sci-Fi Main Command Terminal Menu
+  // Full-Screen Tactical Command Bridge Hub
   if (view === 'main-menu') {
     return (
-      <div className="fixed inset-0 w-screen h-screen overflow-hidden bg-[#0b0e14] text-slate-100 flex flex-col justify-center items-center font-mono select-none">
-        <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,rgba(34,211,238,0.04)_0%,rgba(11,14,20,1)_100%)] pointer-events-none" />
-
-        <div className="relative z-10 flex flex-col items-center w-[400px] p-6 bg-[#0f1115] border border-cyan-500/40 rounded-xl shadow-2xl">
-          <div className="w-10 h-10 rounded-xl bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center text-cyan-400 font-black text-base mb-3 shadow-inner">
-            ⚡
-          </div>
-          <h1 className="text-xl font-black tracking-wider text-white uppercase text-center mb-1">
-            Fleet&apos;s Mercy
-          </h1>
-          <p className="text-[10px] font-bold text-slate-400 tracking-widest uppercase mb-6">
-            Command &amp; Testing Terminal
-          </p>
-
-          <div className="flex flex-col gap-2.5 w-full">
-            {/* 1. Casino / Space Pirates */}
-            <button
-              onClick={() => setView('casino-lobby')}
-              className="w-full bg-gradient-to-r from-amber-400 to-orange-500 hover:from-amber-300 hover:to-orange-400 text-slate-950 font-black py-3 rounded-lg text-xs uppercase tracking-wider transition-all shadow-lg shadow-amber-900/30 cursor-pointer"
-            >
-              🏴‍☠️ Casino / Space Pirates ({formatCents(player.balanceCents)})
-            </button>
-
-            {/* 2. 20v20 Team Deathmatch */}
-            <button
-              onClick={() => setView('tdm-unit-select')}
-              className="w-full bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white font-black py-3 rounded-lg text-xs uppercase tracking-wider transition-all shadow-lg shadow-cyan-900/30 cursor-pointer"
-            >
-              ⚔️ 20v20 Team Deathmatch
-            </button>
-
-            {/* 3. Unit Testing Sandbox */}
-            <button
-              onClick={() => setView('sandbox-map-select')}
-              className="w-full bg-amber-500/10 hover:bg-amber-500 text-amber-400 hover:text-slate-950 border border-amber-500/30 font-black py-3 rounded-lg text-xs uppercase tracking-wider transition-all cursor-pointer"
-            >
-              🧪 Unit Testing Sandbox
-            </button>
-
-            {/* 4. Universal Map Builder (2-Tab Studio: Blueprints + Map Composer) */}
-            <button
-              onClick={() => openMapBuilder('composer')}
-              className="w-full bg-[#161922] hover:bg-slate-800 text-sky-300 border border-sky-500/35 hover:border-sky-400 font-black py-3 rounded-lg text-xs uppercase tracking-wider transition-all cursor-pointer"
-            >
-              🌌 Universal Map Builder
-            </button>
-
-            {/* Secondary Utilities: Hangar & Developer Settings */}
-            <div className="grid grid-cols-2 gap-2 pt-2 mt-1 border-t border-slate-800">
-              <button
-                onClick={() => setView('garage')}
-                className="bg-[#161922] hover:bg-slate-800 text-cyan-300 border border-slate-800 hover:border-cyan-500/40 font-bold py-2 rounded-lg text-[10px] uppercase tracking-wider transition-all cursor-pointer"
-              >
-                Hangar Garage
-              </button>
-              <button
-                onClick={() => setView('developer-settings')}
-                className="bg-[#161922] hover:bg-slate-800 text-amber-300 border border-slate-800 hover:border-amber-500/40 font-bold py-2 rounded-lg text-[10px] uppercase tracking-wider transition-all cursor-pointer"
-              >
-                Dev Tuning
-              </button>
-            </div>
-
-            <button
-              onClick={handleLogout}
-              className="mt-2 bg-red-500/10 hover:bg-red-500 text-red-400 hover:text-white border border-red-500/30 font-bold py-2 rounded-lg text-[10px] uppercase tracking-wider transition-all cursor-pointer"
-            >
-              Log Out Pilot ({player.username})
-            </button>
-          </div>
-        </div>
-      </div>
+      <MainMenu
+        player={player}
+        onNavigate={setView}
+        onOpenMapBuilder={openMapBuilder}
+        onLogout={handleLogout}
+      />
     );
   }
 
@@ -265,12 +229,69 @@ export default function App() {
     );
   }
 
+  // 100W Basic Match Flow: 1. Fleet Loadout Selection
+  if (view === 'basic-match-loadout-select') {
+    return (
+      <BasicMatchLoadoutSelect
+        playerId={player.id}
+        initialLoadoutIndex={basicMatchLoadoutSlot}
+        onBack={() => setView('main-menu')}
+        onOpenGarage={() => setView('garage')}
+        onProceedToMapSelect={(selected) => {
+          setBasicMatchLoadoutSlot(selected.loadoutIndex);
+          setBasicMatchLoadoutMeta(selected);
+          setView('basic-match-map-select');
+        }}
+      />
+    );
+  }
+
+  // 100W Basic Match Flow: 2. Shared Pre-Launch Sector Map Picker
+  if (view === 'basic-match-map-select') {
+    const loadoutSubtitle = basicMatchLoadoutMeta
+      ? basicMatchLoadoutMeta.isEmptyFallback
+        ? `Loadout: Auto 100W Preset · 100W Fleet Command vs. Enemy AI`
+        : `Loadout: ${basicMatchLoadoutMeta.name} (Slot 0${basicMatchLoadoutMeta.loadoutIndex} · ${basicMatchLoadoutMeta.totalWeight}W) · 100W Fleet Command`
+      : `Garage Loadout Slot 0${basicMatchLoadoutSlot} · 100W Fleet Command`;
+
+    return (
+      <MapPickerModal
+        mode="basic-match"
+        subtitle={loadoutSubtitle}
+        onBack={() => setView('basic-match-loadout-select')}
+        onLaunch={(mapId) => {
+          setSelectedMapId(mapId);
+          setView('basic-match');
+        }}
+        onOpenMapBuilder={() => openMapBuilder('composer')}
+      />
+    );
+  }
+
+  // 100W Basic Match Flow: 3. 60Hz Authoritative Viewport
+  if (view === 'basic-match') {
+    return (
+      <BasicMatchViewport
+        mapId={selectedMapId}
+        playerId={player.id}
+        loadoutIndex={basicMatchLoadoutSlot}
+        onExitToMenu={() => setView('main-menu')}
+        onOpenGarage={() => setView('garage')}
+        onChangeLoadout={() => setView('basic-match-loadout-select')}
+      />
+    );
+  }
+
   // Garage Dashboard View
   if (view === 'garage') {
     return (
       <GarageDashboard
         player={player}
         onLaunchPractice={() => setView('sandbox-map-select')}
+        onLaunchBasicMatch={(loadout) => {
+          setBasicMatchLoadoutSlot(loadout.loadoutIndex || 1);
+          setView('basic-match-map-select');
+        }}
         onLogout={handleLogout}
         onNavigateHome={() => setView('main-menu')}
       />
@@ -282,7 +303,7 @@ export default function App() {
     return <DeveloperSettingsDashboard onNavigateHome={() => setView('main-menu')} />;
   }
 
-  // Casino Suite Lobby (Space Pirates + Spawn Pool Manager + House Admin Treasury)
+  // Casino Suite Lobby (Player-facing casino game selector + personal wallet ledger)
   if (view === 'casino-lobby') {
     return (
       <CasinoLobby
@@ -292,7 +313,17 @@ export default function App() {
           setActiveCasinoTableId(tableId);
           setView('space-pirates');
         }}
-        onOpenMapBuilder={() => openMapBuilder('blueprints')}
+        onBackToMenu={() => setView('main-menu')}
+      />
+    );
+  }
+
+  // Casino Admin Dashboard (House Treasury + Data-Driven Casino Game Configs)
+  if (view === 'casino-admin') {
+    return (
+      <CasinoAdminDashboard
+        player={player}
+        onBalanceSync={handleBalanceSync}
         onBackToMenu={() => setView('main-menu')}
       />
     );

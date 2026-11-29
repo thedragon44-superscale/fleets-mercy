@@ -152,7 +152,7 @@ export const SandboxCommandMenu: React.FC<SandboxCommandMenuProps> = ({
     <div
       className={`ui-interactive absolute top-4 left-4 w-[440px] max-w-[calc(100%-32px)] max-h-[calc(100%-32px)] ${
         expandHeight ? 'h-[calc(100%-32px)]' : ''
-      } bg-[#0d1017]/92 border border-white/10 rounded-lg z-50 flex flex-col shadow-2xl backdrop-blur-md overflow-hidden font-mono select-none`}
+      } bg-[#070c18]/90 border border-white/[0.11] rounded-xl z-50 flex flex-col shadow-[0_22px_54px_rgba(0,0,0,0.72)] backdrop-blur-xl overflow-hidden font-mono select-none`}
       onMouseDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
     >

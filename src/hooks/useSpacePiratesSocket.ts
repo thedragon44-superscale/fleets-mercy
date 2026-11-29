@@ -1,6 +1,7 @@
 // src/hooks/useSpacePiratesSocket.ts
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { WS_BASE_URL } from '../config';
+import { getAuthToken } from '../services/walletService';
 import {
   SPSeatSnapshot,
   SPServerStateSnapshot,
@@ -32,7 +33,7 @@ const INITIAL_HUD: SPHudState = {
   arenaHeight: 1600,
   seats: [],
   bossMeterCurrent: 0,
-  bossMeterThreshold: 40,
+  bossMeterThreshold: 5000,
   bossActive: false,
   bossEscapeTicksRemaining: 0,
 };
@@ -180,7 +181,9 @@ export function useSpacePiratesSocket(
       if (closedByCleanup) return;
       setStatus('connecting');
 
-      const url = `${WS_BASE_URL}/ws/casino/space-pirates?tableId=${encodeURIComponent(tableId)}`;
+      const token = getAuthToken();
+      const tokenQS = token ? `&token=${encodeURIComponent(token)}` : '';
+      const url = `${WS_BASE_URL}/ws/casino/space-pirates?tableId=${encodeURIComponent(tableId)}${tokenQS}`;
       const ws = new WebSocket(url);
       ws.binaryType = 'arraybuffer';
       wsRef.current = ws;

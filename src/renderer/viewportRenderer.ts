@@ -3,6 +3,7 @@
 // Viewports produce plain ViewportFrameState data and talk only to this interface, allowing
 // Canvas2DRenderer to be swapped for PixiRenderer / WebGPURenderer later without touching game modes.
 import type { RenderableEnvObject } from '../utils/envRenderer';
+import type { GlowColor } from './vfxSprites';
 import type { ViewportCameraState } from './viewportCamera';
 
 export interface ViewportRendererInitOptions {
@@ -58,6 +59,73 @@ export interface RenderCryoCloud {
   y: number;
   radius: number;
   ratio: number;
+  color?: string;
+  accentColor?: string;
+}
+
+export interface RenderBeam {
+  id?: string;
+  ox: number;
+  oy: number;
+  ex: number;
+  ey: number;
+  width: number;
+  color: string;
+  accentColor?: string;
+  piercing?: boolean;
+}
+
+export interface RenderVortexMine {
+  id?: number | string;
+  x: number;
+  y: number;
+  radius: number;
+  triggered: boolean;
+  color?: string;
+  accentColor?: string;
+}
+
+export interface RenderWormhole {
+  id?: number | string;
+  ox: number;
+  oy: number;
+  ex: number;
+  ey: number;
+  radius: number;
+  color: string;
+  accentColor?: string;
+  isTow?: boolean;
+}
+
+export interface RenderResourceNode {
+  id: number;
+  x: number;
+  y: number;
+  radius: number;
+  color: string;
+  label: string;
+  depleted: boolean;
+}
+
+export interface RenderWreckField {
+  id: number;
+  x: number;
+  y: number;
+  label: string;
+  hasAmmo: boolean;
+}
+
+export interface RenderRadarBlip {
+  x: number;
+  y: number;
+  label: string;
+  color?: string;
+}
+
+export interface RenderUnitUmbrellaArc {
+  radius: number;
+  arcDeg: number;
+  color: string;
 }
 
 export interface RenderUnitRing {
@@ -118,6 +186,7 @@ export interface RenderUnit {
   vx?: number;
   vy?: number;
   faction?: 'player' | 'enemy' | 'neutral';
+  factionColor?: string;
   isFiring?: boolean;
   shieldRatio?: number;
   angle: number;
@@ -129,22 +198,38 @@ export interface RenderUnit {
   hitbox?: boolean;
   ranges?: RenderUnitRangeCircle[];
   thrustFlames?: boolean;
+  thrustScale?: number;
+  plumeColor?: GlowColor;
   flagshipMuzzleFlash?: boolean;
   muzzleFlashDot?: boolean;
   shieldArcs?: RenderUnitShieldArcs;
+  umbrellaArc?: RenderUnitUmbrellaArc;
   harvester?: RenderHarvesterOverlay;
   velocityVector?: { vx: number; vy: number; scale: number; color: string };
   bars?: RenderUnitBar[];
   labels?: RenderUnitLabel[];
 }
 
+export type RenderProjectileKind =
+  | 'dot'
+  | 'laser'
+  | 'rotary'
+  | 'ion'
+  | 'railgun'
+  | 'torpedo'
+  | 'cryo'
+  | 'artillery'
+  | 'sabotage';
+
 export interface RenderProjectile {
+  id?: string;
   x: number;
   y: number;
   vx?: number;
   vy?: number;
-  kind: 'dot' | 'laser' | 'railgun' | 'torpedo' | 'cryo';
+  kind: RenderProjectileKind;
   color: string;
+  accentColor?: string;
   radius?: number;
 }
 
@@ -175,6 +260,12 @@ export interface ViewportFrameState {
   beacons?: readonly RenderBeacon[];
   legacyRocks?: readonly RenderLegacyRock[];
   cryoClouds?: readonly RenderCryoCloud[];
+  beams?: readonly RenderBeam[];
+  vortexMines?: readonly RenderVortexMine[];
+  wormholes?: readonly RenderWormhole[];
+  resourceNodes?: readonly RenderResourceNode[];
+  wrecks?: readonly RenderWreckField[];
+  radarBlips?: readonly RenderRadarBlip[];
   units: readonly RenderUnit[];
   projectiles: readonly RenderProjectile[];
   ghostSprite?: RenderGhostSprite | null;

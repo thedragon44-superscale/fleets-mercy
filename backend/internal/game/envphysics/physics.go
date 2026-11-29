@@ -169,6 +169,119 @@ func applyCometImpact(u *UnitState, comet *ActiveEnvObject) {
 	u.DamageSource = comet.Center
 }
 
+// SegmentCircleHitT returns the earliest parametric intersection t in [0, 1] where
+// line segment a -> b enters the circle (center, radius). Returns (0, true) if a is already inside.
+func SegmentCircleHitT(a, b, center Vec2, radius float64) (float64, bool) {
+	if radius <= 0 {
+		return 0, false
+	}
+	fx := a.X - center.X
+	fy := a.Y - center.Y
+	rSq := radius * radius
+	c := fx*fx + fy*fy - rSq
+	if c <= 0 {
+		return 0, true
+	}
+
+	dx := b.X - a.X
+	dy := b.Y - a.Y
+	aCoef := dx*dx + dy*dy
+	if aCoef < 1e-12 {
+		return 0, false
+	}
+
+	halfB := fx*dx + fy*dy
+	disc := halfB*halfB - aCoef*c
+	if disc < 0 {
+		return 0, false
+	}
+
+	t := (-halfB - math.Sqrt(disc)) / aCoef
+	if t >= 0 && t <= 1 {
+		return t, true
+	}
+	return 0, false
+}
+
+// StepProjectileSwept evaluates continuous segment (prevPos -> pos) solid cover blocking
+// AND Singularity Rift projectile refraction so fast projectiles never tunnel through cover.
+// When blocked, returns (true, hitT, hitPos) for the earliest solid obstacle along the segment.
+func StepProjectileSwept(prevPos, pos Vec2, vel *Vec2, refractedBy *map[uint32]bool, world *World) (bool, float64, Vec2) {
+	if world == nil {
+		return false, 1.0, pos
+	}
+
+	blocked := false
+	bestT := 2.0
+
+	for _, obj := range world.Objects {
+		broadR := math.Max(obj.BoundingRadius, obj.Physics.RepulsionRadius) + 12.0
+		if _, ok := SegmentCircleHitT(prevPos, pos, obj.Center, broadR); !ok {
+			continue
+		}
+
+		switch obj.Physics.ProjectileBehavior {
+		case "refract":
+			if vel == nil || obj.Physics.RefractAngleRad == 0 {
+				continue
+			}
+			if refractedBy != nil && *refractedBy != nil && (*refractedBy)[obj.ID] {
+				continue
+			}
+			refractR := obj.Physics.RepulsionRadius
+			fx, fy := obj.Center.X, obj.Center.Y
+			for _, c := range obj.Components {
+				if c.Kind == "rift_field" {
+					refractR = c.Radius
+					fx, fy = c.Pos.X, c.Pos.Y
+					break
+				}
+			}
+			if refractR > 0 {
+				if hitT, ok := SegmentCircleHitT(prevPos, pos, Vec2{X: fx, Y: fy}, refractR); ok {
+					rx := prevPos.X + (pos.X-prevPos.X)*hitT
+					ry := prevPos.Y + (pos.Y-prevPos.Y)*hitT
+					cross := (rx-fx)*vel.Y - (ry-fy)*vel.X
+					sign := 1.0
+					if cross < 0 {
+						sign = -1.0
+					}
+					ang := math.Atan2(vel.Y, vel.X) + sign*obj.Physics.RefractAngleRad
+					spd := math.Hypot(vel.X, vel.Y)
+					vel.X = math.Cos(ang) * spd
+					vel.Y = math.Sin(ang) * spd
+					if refractedBy != nil {
+						if *refractedBy == nil {
+							*refractedBy = make(map[uint32]bool, 2)
+						}
+						(*refractedBy)[obj.ID] = true
+					}
+				}
+			}
+
+		case "block":
+			for _, c := range obj.Components {
+				if !IsSolidBlockingComponent(c.Kind) {
+					continue
+				}
+				if hitT, ok := SegmentCircleHitT(prevPos, pos, c.Pos, c.Radius); ok && hitT < bestT {
+					bestT = hitT
+					blocked = true
+				}
+			}
+		}
+	}
+
+	if !blocked {
+		return false, 1.0, pos
+	}
+	hitPos := Vec2{
+		X: prevPos.X + (pos.X-prevPos.X)*bestT,
+		Y: prevPos.Y + (pos.Y-prevPos.Y)*bestT,
+	}
+	return true, bestT, hitPos
+}
+
 // StepProjectile evaluates solid cover blocking AND Singularity Rift projectile refraction.
 // Returns true if the projectile was blocked by solid cover and should be removed.
 func StepProjectile(pos Vec2, vel *Vec2, refractedBy *map[uint32]bool, world *World) bool {

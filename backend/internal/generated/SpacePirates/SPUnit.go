@@ -273,8 +273,44 @@ func (rcv *SPUnit) MutateIsStealthed(n bool) bool {
 	return rcv._tab.MutateBoolSlot(44, n)
 }
 
+func (rcv *SPUnit) IsBoss() bool {
+	o := flatbuffers.UOffsetT(rcv._tab.Offset(46))
+	if o != 0 {
+		return rcv._tab.GetBool(o + rcv._tab.Pos)
+	}
+	return false
+}
+
+func (rcv *SPUnit) MutateIsBoss(n bool) bool {
+	return rcv._tab.MutateBoolSlot(46, n)
+}
+
+func (rcv *SPUnit) IsHarvester() bool {
+	o := flatbuffers.UOffsetT(rcv._tab.Offset(48))
+	if o != 0 {
+		return rcv._tab.GetBool(o + rcv._tab.Pos)
+	}
+	return false
+}
+
+func (rcv *SPUnit) MutateIsHarvester(n bool) bool {
+	return rcv._tab.MutateBoolSlot(48, n)
+}
+
+func (rcv *SPUnit) ShieldBase() float32 {
+	o := flatbuffers.UOffsetT(rcv._tab.Offset(50))
+	if o != 0 {
+		return rcv._tab.GetFloat32(o + rcv._tab.Pos)
+	}
+	return 0.0
+}
+
+func (rcv *SPUnit) MutateShieldBase(n float32) bool {
+	return rcv._tab.MutateFloat32Slot(50, n)
+}
+
 func SPUnitStart(builder *flatbuffers.Builder) {
-	builder.StartObject(21)
+	builder.StartObject(24)
 }
 func SPUnitAddId(builder *flatbuffers.Builder, id flatbuffers.UOffsetT) {
 	builder.PrependUOffsetTSlot(0, flatbuffers.UOffsetT(id), 0)
@@ -338,6 +374,15 @@ func SPUnitAddCurrentBountyCents(builder *flatbuffers.Builder, currentBountyCent
 }
 func SPUnitAddIsStealthed(builder *flatbuffers.Builder, isStealthed bool) {
 	builder.PrependBoolSlot(20, isStealthed, false)
+}
+func SPUnitAddIsBoss(builder *flatbuffers.Builder, isBoss bool) {
+	builder.PrependBoolSlot(21, isBoss, false)
+}
+func SPUnitAddIsHarvester(builder *flatbuffers.Builder, isHarvester bool) {
+	builder.PrependBoolSlot(22, isHarvester, false)
+}
+func SPUnitAddShieldBase(builder *flatbuffers.Builder, shieldBase float32) {
+	builder.PrependFloat32Slot(23, shieldBase, 0.0)
 }
 func SPUnitEnd(builder *flatbuffers.Builder) flatbuffers.UOffsetT {
 	return builder.EndObject()

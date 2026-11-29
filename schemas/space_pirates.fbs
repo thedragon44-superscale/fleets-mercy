@@ -99,6 +99,9 @@ table SPUnit {
   cargo_ratio: float;         // 0.0 -> 1.0 (drives visual cargo ring)
   current_bounty_cents: long; // Live 1x bounty in cents
   is_stealthed: bool;         // True inside Nebula or Gas Giant Deep Atmosphere
+  is_boss: bool;              // True for any house_boss unit class (data-driven)
+  is_harvester: bool;         // True for any house_harvester unit class (data-driven)
+  shield_base: float;         // Max per-quadrant shield (used for reactive hit-spark VFX only)
 }
 
 table SPProjectile {
