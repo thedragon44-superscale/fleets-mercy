@@ -10,11 +10,7 @@ import { TdmViewport } from './components/teamDeathMatch/tdmViewport';
 import { CasinoLobby } from './components/casino/CasinoLobby';
 import { CasinoAdminDashboard } from './components/casino/admin/CasinoAdminDashboard';
 import { SpacePiratesTableView } from './components/casino/spacePirates/SpacePiratesTableView';
-import { BasicMatchViewport } from './components/basicMatch/BasicMatchViewport';
-import {
-  BasicMatchLoadoutSelect,
-  SelectedBasicMatchLoadout,
-} from './components/basicMatch/BasicMatchLoadoutSelect';
+import { SpacePiratesArenaView } from './components/spacePiratesArena/SpacePiratesArenaView';
 import { MapBuilderTab, UniversalMapBuilder } from './components/mapBuilder/UniversalMapBuilder';
 import { MapPickerModal } from './components/common/MapPickerModal';
 import { fetchWallet, PlayerSession, setAuthToken } from './services/walletService';
@@ -24,9 +20,6 @@ export type AppView =
   | 'login'
   | 'main-menu'
   | 'garage'
-  | 'basic-match-loadout-select'
-  | 'basic-match-map-select'
-  | 'basic-match'
   | 'sandbox-map-select'
   | 'sandbox-mode'
   | 'developer-settings'
@@ -36,6 +29,7 @@ export type AppView =
   | 'casino-lobby'
   | 'casino-admin'
   | 'space-pirates'
+  | 'space-pirates-arena'
   | 'universal-map-builder';
 
 const formatUnitLabel = (id: string) =>
@@ -51,12 +45,9 @@ export default function App() {
   const [activeCasinoTableId, setActiveCasinoTableId] = useState<string>('sp-table-1');
   const [mapBuilderInitialTab, setMapBuilderInitialTab] = useState<MapBuilderTab>('composer');
 
-  // TDM & Basic Match Pre-Launch State
+  // TDM Pre-Launch State
   const [tdmPilotedUnit, setTdmPilotedUnit] = useState<string>('viper_interceptor');
   const [tdmCustomPool, setTdmCustomPool] = useState<string[]>([]);
-  const [basicMatchLoadoutSlot, setBasicMatchLoadoutSlot] = useState<number>(1);
-  const [basicMatchLoadoutMeta, setBasicMatchLoadoutMeta] =
-    useState<SelectedBasicMatchLoadout | null>(null);
 
   useEffect(() => {
     const savedUser = localStorage.getItem('spacetactics_user');
@@ -229,69 +220,12 @@ export default function App() {
     );
   }
 
-  // 100W Basic Match Flow: 1. Fleet Loadout Selection
-  if (view === 'basic-match-loadout-select') {
-    return (
-      <BasicMatchLoadoutSelect
-        playerId={player.id}
-        initialLoadoutIndex={basicMatchLoadoutSlot}
-        onBack={() => setView('main-menu')}
-        onOpenGarage={() => setView('garage')}
-        onProceedToMapSelect={(selected) => {
-          setBasicMatchLoadoutSlot(selected.loadoutIndex);
-          setBasicMatchLoadoutMeta(selected);
-          setView('basic-match-map-select');
-        }}
-      />
-    );
-  }
-
-  // 100W Basic Match Flow: 2. Shared Pre-Launch Sector Map Picker
-  if (view === 'basic-match-map-select') {
-    const loadoutSubtitle = basicMatchLoadoutMeta
-      ? basicMatchLoadoutMeta.isEmptyFallback
-        ? `Loadout: Auto 100W Preset · 100W Fleet Command vs. Enemy AI`
-        : `Loadout: ${basicMatchLoadoutMeta.name} (Slot 0${basicMatchLoadoutMeta.loadoutIndex} · ${basicMatchLoadoutMeta.totalWeight}W) · 100W Fleet Command`
-      : `Garage Loadout Slot 0${basicMatchLoadoutSlot} · 100W Fleet Command`;
-
-    return (
-      <MapPickerModal
-        mode="basic-match"
-        subtitle={loadoutSubtitle}
-        onBack={() => setView('basic-match-loadout-select')}
-        onLaunch={(mapId) => {
-          setSelectedMapId(mapId);
-          setView('basic-match');
-        }}
-        onOpenMapBuilder={() => openMapBuilder('composer')}
-      />
-    );
-  }
-
-  // 100W Basic Match Flow: 3. 60Hz Authoritative Viewport
-  if (view === 'basic-match') {
-    return (
-      <BasicMatchViewport
-        mapId={selectedMapId}
-        playerId={player.id}
-        loadoutIndex={basicMatchLoadoutSlot}
-        onExitToMenu={() => setView('main-menu')}
-        onOpenGarage={() => setView('garage')}
-        onChangeLoadout={() => setView('basic-match-loadout-select')}
-      />
-    );
-  }
-
   // Garage Dashboard View
   if (view === 'garage') {
     return (
       <GarageDashboard
         player={player}
         onLaunchPractice={() => setView('sandbox-map-select')}
-        onLaunchBasicMatch={(loadout) => {
-          setBasicMatchLoadoutSlot(loadout.loadoutIndex || 1);
-          setView('basic-match-map-select');
-        }}
         onLogout={handleLogout}
         onNavigateHome={() => setView('main-menu')}
       />
@@ -337,6 +271,16 @@ export default function App() {
         player={player}
         onBalanceSync={handleBalanceSync}
         onExitToLobby={() => setView('casino-lobby')}
+      />
+    );
+  }
+
+  // Space Pirate's Arena (PvE/PvP 2–4 Seat Harvest & Fleet Combat)
+  if (view === 'space-pirates-arena') {
+    return (
+      <SpacePiratesArenaView
+        player={player}
+        onExitToMenu={() => setView('main-menu')}
       />
     );
   }

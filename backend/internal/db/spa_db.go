@@ -25,12 +25,14 @@ type SPAConfigCache struct {
 	Loaded    bool
 	Ruleset   models.SPARuleset
 	Units     map[string]models.SPAUnitConfig // enabled units only (key: unit_class)
+	AllUnits  map[string]models.SPAUnitConfig // all units including disabled (for Casino Admin)
 	Resources map[string]models.SPAResource   // key: resource_key
 	AIPresets []models.SPAAIPreset
 }
 
 var SPACache = &SPAConfigCache{
 	Units:     make(map[string]models.SPAUnitConfig),
+	AllUnits:  make(map[string]models.SPAUnitConfig),
 	Resources: make(map[string]models.SPAResource),
 	AIPresets: make([]models.SPAAIPreset, 0),
 }
@@ -94,7 +96,7 @@ func LoadSPAConfigCache() error {
 		resources[r.ResourceKey] = r
 	}
 
-	// 3. Unit configs
+	// 3. Unit configs (load all rows; keep enabled subset in Units and full set in AllUnits)
 	unitRows, err := Conn.Query(`
 		SELECT
 			unit_class, display_name, role_tag, weight_class, resource_cost,
@@ -105,7 +107,6 @@ func LoadSPAConfigCache() error {
 			damage_per_shot, max_cooldown, projectile_speed, projectile_range, optimal_range,
 			max_ammo, cryo_radius, cryo_duration_seconds, cryo_slow_factor, rally_aura_radius, is_enabled
 		FROM spa_unit_configs
-		WHERE is_enabled = TRUE
 		ORDER BY weight_class ASC, resource_cost ASC, unit_class ASC
 	`)
 	if err != nil {
@@ -114,6 +115,7 @@ func LoadSPAConfigCache() error {
 	defer unitRows.Close()
 
 	units := make(map[string]models.SPAUnitConfig)
+	allUnits := make(map[string]models.SPAUnitConfig)
 	for unitRows.Next() {
 		var u models.SPAUnitConfig
 		if err := unitRows.Scan(
@@ -130,7 +132,10 @@ func LoadSPAConfigCache() error {
 		if u.TurnRate > 0.8 {
 			u.TurnRate = u.TurnRate / 60.0
 		}
-		units[u.UnitClass] = u
+		allUnits[u.UnitClass] = u
+		if u.IsEnabled {
+			units[u.UnitClass] = u
+		}
 	}
 
 	// 4. AI & Starter presets
@@ -168,11 +173,12 @@ func LoadSPAConfigCache() error {
 	SPACache.Ruleset = rs
 	SPACache.Resources = resources
 	SPACache.Units = units
+	SPACache.AllUnits = allUnits
 	SPACache.AIPresets = presets
 	SPACache.Mu.Unlock()
 
-	log.Printf("⚔️ Loaded Space Pirate's Arena config cache: ruleset=%q (%d/%d RES, cap=%d), %d units, %d resources, %d presets",
-		rs.Name, rs.StartingResource, rs.MaxResourceMeter, rs.MaxActiveUnitsPerSeat, len(units), len(resources), len(presets))
+	log.Printf("⚔️ Loaded Space Pirate's Arena config cache: ruleset=%q (%d/%d RES, cap=%d), %d/%d units enabled, %d resources, %d presets",
+		rs.Name, rs.StartingResource, rs.MaxResourceMeter, rs.MaxActiveUnitsPerSeat, len(units), len(allUnits), len(resources), len(presets))
 	return nil
 }
 
@@ -569,4 +575,344 @@ func SavePlayerSPALoadout(req models.SaveSPALoadoutRequest) (models.SPAPlayerLoa
 	saved.Squads = req.Squads
 	saved.Battalions = req.Battalions
 	return saved, nil
+}
+
+// --- SPACE PIRATE'S ARENA ADMIN CRUD (CASINO ADMIN DASHBOARD) ---
+
+// SnapshotSPAAdminConfig returns the active ruleset, all units (including disabled), and resources for Casino Admin.
+func SnapshotSPAAdminConfig() models.SPAConfigSnapshot {
+	SPACache.Mu.RLock()
+	defer SPACache.Mu.RUnlock()
+
+	unitsCopy := make(map[string]models.SPAUnitConfig, len(SPACache.AllUnits))
+	for k, v := range SPACache.AllUnits {
+		unitsCopy[k] = v
+	}
+	resCopy := make(map[string]models.SPAResource, len(SPACache.Resources))
+	for k, v := range SPACache.Resources {
+		resCopy[k] = v
+	}
+
+	return models.SPAConfigSnapshot{
+		Ruleset:   SPACache.Ruleset,
+		Units:     unitsCopy,
+		Resources: resCopy,
+	}
+}
+
+// UpdateSPARuleset persists Space Pirate's Arena ruleset parameters (preserving arena_width & arena_height) and refreshes SPACache.
+func UpdateSPARuleset(rs *models.SPARuleset) error {
+	if Conn == nil {
+		return errors.New("database connection is nil")
+	}
+	if rs.RulesetID <= 0 {
+		SPACache.Mu.RLock()
+		rs.RulesetID = SPACache.Ruleset.RulesetID
+		SPACache.Mu.RUnlock()
+		if rs.RulesetID <= 0 {
+			rs.RulesetID = 1
+		}
+	}
+	if rs.TargetClusterCount < 1 {
+		rs.TargetClusterCount = 1
+	}
+	if rs.StartingResource < 50 {
+		rs.StartingResource = 50
+	}
+	if rs.MaxResourceMeter < rs.StartingResource {
+		rs.MaxResourceMeter = rs.StartingResource
+	}
+	if rs.MaxActiveUnitsPerSeat < 1 {
+		rs.MaxActiveUnitsPerSeat = 1
+	}
+	if rs.CargoDropTTLSec <= 0 {
+		rs.CargoDropTTLSec = 45.0
+	}
+	if rs.BaseOffloadRadius <= 0 {
+		rs.BaseOffloadRadius = 135.0
+	}
+	if rs.SquadCostMultiplier <= 0 {
+		rs.SquadCostMultiplier = 1.0
+	}
+	if rs.BattalionCostMultiplier <= 0 {
+		rs.BattalionCostMultiplier = 1.0
+	}
+	if rs.DeployCooldownTicks < 0 {
+		rs.DeployCooldownTicks = 0
+	}
+	if rs.CountdownSec < 0 {
+		rs.CountdownSec = 0
+	}
+	if rs.BaseShieldRegenPerSec < 0 {
+		rs.BaseShieldRegenPerSec = 0
+	}
+	if rs.BaseRegenDelaySec < 0 {
+		rs.BaseRegenDelaySec = 0
+	}
+
+	_, err := Conn.Exec(`
+		UPDATE spa_rulesets
+		SET name = COALESCE(NULLIF($1, ''), name),
+		    target_cluster_count = $2,
+		    starting_resource = $3,
+		    max_resource_meter = $4,
+		    max_active_units_per_seat = $5,
+		    cargo_drop_ttl_sec = $6,
+		    base_offload_radius = $7,
+		    squad_cost_multiplier = $8,
+		    battalion_cost_multiplier = $9,
+		    deploy_cooldown_ticks = $10,
+		    countdown_sec = $11,
+		    base_shield_regen_per_sec = $12,
+		    base_regen_delay_sec = $13,
+		    updated_at = NOW()
+		WHERE ruleset_id = $14
+	`,
+		strings.TrimSpace(rs.Name),
+		rs.TargetClusterCount,
+		rs.StartingResource,
+		rs.MaxResourceMeter,
+		rs.MaxActiveUnitsPerSeat,
+		rs.CargoDropTTLSec,
+		rs.BaseOffloadRadius,
+		rs.SquadCostMultiplier,
+		rs.BattalionCostMultiplier,
+		rs.DeployCooldownTicks,
+		rs.CountdownSec,
+		rs.BaseShieldRegenPerSec,
+		rs.BaseRegenDelaySec,
+		rs.RulesetID,
+	)
+	if err != nil {
+		return err
+	}
+	return LoadSPAConfigCache()
+}
+
+// UpdateSPAResource updates an spa_resources tier row and refreshes SPACache.
+func UpdateSPAResource(res *models.SPAResource) error {
+	if Conn == nil {
+		return errors.New("database connection is nil")
+	}
+	res.ResourceKey = strings.TrimSpace(res.ResourceKey)
+	if res.ResourceKey == "" {
+		return errors.New("resourceKey is required")
+	}
+	if res.YieldPerSec < 1 {
+		res.YieldPerSec = 1
+	}
+	if res.MaxCargoValue < 1 {
+		res.MaxCargoValue = 1
+	}
+	if res.SpawnWeight < 1 {
+		res.SpawnWeight = 1
+	}
+
+	_, err := Conn.Exec(`
+		UPDATE spa_resources
+		SET display_name = COALESCE(NULLIF($1, ''), display_name),
+		    tier = COALESCE(NULLIF($2, ''), tier),
+		    harvester_unit_class = COALESCE(NULLIF($3, ''), harvester_unit_class),
+		    yield_per_sec = $4,
+		    max_cargo_value = $5,
+		    spawn_weight = $6,
+		    color_hex = COALESCE(NULLIF($7, ''), color_hex)
+		WHERE resource_key = $8
+	`,
+		strings.TrimSpace(res.DisplayName),
+		strings.TrimSpace(res.Tier),
+		strings.TrimSpace(res.HarvesterUnitClass),
+		res.YieldPerSec,
+		res.MaxCargoValue,
+		res.SpawnWeight,
+		strings.TrimSpace(res.ColorHex),
+		res.ResourceKey,
+	)
+	if err != nil {
+		return err
+	}
+	return LoadSPAConfigCache()
+}
+
+// NormalizeSPAUnitConfig fills missing (<= 0) stats from unit_templates while preserving Arena's own stats.
+func NormalizeSPAUnitConfig(u models.SPAUnitConfig) models.SPAUnitConfig {
+	u.UnitClass = strings.TrimSpace(u.UnitClass)
+	if strings.TrimSpace(u.DisplayName) == "" {
+		u.DisplayName = u.UnitClass
+	}
+	if strings.TrimSpace(u.RoleTag) == "" {
+		u.RoleTag = "Combat"
+	}
+	if strings.TrimSpace(u.AIBehavior) == "" {
+		if u.IsBase {
+			u.AIBehavior = "base_point_defense"
+		} else if u.IsHarvester {
+			u.AIBehavior = "harvester_gather_return"
+		} else {
+			u.AIBehavior = "skirmish_seek"
+		}
+	}
+
+	tmpl, hasTmpl := GetTemplate(u.UnitClass)
+	if u.WeightClass < 1 || u.WeightClass > 10 {
+		if hasTmpl && tmpl.WeightClass >= 1 && tmpl.WeightClass <= 10 {
+			u.WeightClass = tmpl.WeightClass
+		} else {
+			u.WeightClass = 1
+		}
+	}
+	if u.ResourceCost < 0 {
+		u.ResourceCost = 0
+	}
+	if u.ShieldBase < 0 {
+		u.ShieldBase = 0
+	}
+	if u.HullBase <= 0 {
+		if hasTmpl && tmpl.HullBase > 0 {
+			u.HullBase = tmpl.HullBase
+		} else {
+			u.HullBase = 100.0
+		}
+	}
+	if u.Speed < 0 {
+		u.Speed = 0
+	}
+	if !u.IsBase && u.Speed == 0 {
+		if hasTmpl && tmpl.Speed > 0 {
+			u.Speed = math.Min(4.5, math.Max(0.8, tmpl.Speed*1.8))
+		} else {
+			u.Speed = 2.0
+		}
+	}
+	if u.TurnRate <= 0 {
+		if hasTmpl && tmpl.TurnRate > 0 {
+			u.TurnRate = tmpl.TurnRate
+		} else {
+			u.TurnRate = 0.1
+		}
+	}
+	if u.TurnRate > 0.8 {
+		u.TurnRate = u.TurnRate / 60.0
+	}
+	if u.MaxCooldown < 1 {
+		u.MaxCooldown = 15
+	}
+	if strings.TrimSpace(u.ProjType) == "" {
+		if u.CanFire {
+			u.ProjType = "laser"
+		} else {
+			u.ProjType = "none"
+		}
+	}
+	if u.CanFire {
+		if u.ProjectileSpeed <= 0 {
+			u.ProjectileSpeed = 18.0
+		}
+		if u.ProjectileRange <= 0 {
+			u.ProjectileRange = 420.0
+		}
+		if u.OptimalRange <= 0 {
+			u.OptimalRange = math.Round(u.ProjectileRange * 0.7)
+		}
+	}
+	if u.MaxAmmo == 0 {
+		u.MaxAmmo = -1
+	}
+	return u
+}
+
+// UpsertSPAUnitConfig inserts or updates an spa_unit_configs row and refreshes SPACache.
+func UpsertSPAUnitConfig(u *models.SPAUnitConfig) error {
+	if Conn == nil {
+		return errors.New("database connection is nil")
+	}
+	hydrated := NormalizeSPAUnitConfig(*u)
+	if hydrated.UnitClass == "" {
+		return errors.New("unitClass is required")
+	}
+
+	_, err := Conn.Exec(`
+		INSERT INTO spa_unit_configs (
+			unit_class, display_name, role_tag, weight_class, resource_cost,
+			is_base, unified_vitals, is_harvester, is_command_ship,
+			cargo_capacity, harvest_rate_per_sec,
+			ai_behavior, proj_type, can_fire,
+			shield_base, hull_base, speed, turn_rate,
+			damage_per_shot, max_cooldown, projectile_speed, projectile_range, optimal_range,
+			max_ammo, cryo_radius, cryo_duration_seconds, cryo_slow_factor, rally_aura_radius,
+			is_enabled, updated_at
+		) VALUES (
+			$1,$2,$3,$4,$5,
+			$6,$7,$8,$9,
+			$10,$11,
+			$12,$13,$14,
+			$15,$16,$17,$18,
+			$19,$20,$21,$22,$23,
+			$24,$25,$26,$27,$28,
+			$29,NOW()
+		)
+		ON CONFLICT (unit_class)
+		DO UPDATE SET
+			display_name = EXCLUDED.display_name,
+			role_tag = EXCLUDED.role_tag,
+			weight_class = EXCLUDED.weight_class,
+			resource_cost = EXCLUDED.resource_cost,
+			is_base = EXCLUDED.is_base,
+			unified_vitals = EXCLUDED.unified_vitals,
+			is_harvester = EXCLUDED.is_harvester,
+			is_command_ship = EXCLUDED.is_command_ship,
+			cargo_capacity = EXCLUDED.cargo_capacity,
+			harvest_rate_per_sec = EXCLUDED.harvest_rate_per_sec,
+			ai_behavior = EXCLUDED.ai_behavior,
+			proj_type = EXCLUDED.proj_type,
+			can_fire = EXCLUDED.can_fire,
+			shield_base = EXCLUDED.shield_base,
+			hull_base = EXCLUDED.hull_base,
+			speed = EXCLUDED.speed,
+			turn_rate = EXCLUDED.turn_rate,
+			damage_per_shot = EXCLUDED.damage_per_shot,
+			max_cooldown = EXCLUDED.max_cooldown,
+			projectile_speed = EXCLUDED.projectile_speed,
+			projectile_range = EXCLUDED.projectile_range,
+			optimal_range = EXCLUDED.optimal_range,
+			max_ammo = EXCLUDED.max_ammo,
+			cryo_radius = EXCLUDED.cryo_radius,
+			cryo_duration_seconds = EXCLUDED.cryo_duration_seconds,
+			cryo_slow_factor = EXCLUDED.cryo_slow_factor,
+			rally_aura_radius = EXCLUDED.rally_aura_radius,
+			is_enabled = EXCLUDED.is_enabled,
+			updated_at = NOW()
+	`,
+		hydrated.UnitClass, hydrated.DisplayName, hydrated.RoleTag, hydrated.WeightClass, hydrated.ResourceCost,
+		hydrated.IsBase, hydrated.UnifiedVitals, hydrated.IsHarvester, hydrated.IsCommandShip,
+		hydrated.CargoCapacity, hydrated.HarvestRatePerSec,
+		hydrated.AIBehavior, hydrated.ProjType, hydrated.CanFire,
+		hydrated.ShieldBase, hydrated.HullBase, hydrated.Speed, hydrated.TurnRate,
+		hydrated.DamagePerShot, hydrated.MaxCooldown, hydrated.ProjectileSpeed, hydrated.ProjectileRange, hydrated.OptimalRange,
+		hydrated.MaxAmmo, hydrated.CryoRadius, hydrated.CryoDurationSeconds, hydrated.CryoSlowFactor, hydrated.RallyAuraRadius,
+		hydrated.IsEnabled,
+	)
+	if err != nil {
+		return err
+	}
+	return LoadSPAConfigCache()
+}
+
+// DeleteSPAUnitConfig removes a non-base unit from spa_unit_configs and refreshes SPACache.
+func DeleteSPAUnitConfig(unitClass string) error {
+	if Conn == nil {
+		return errors.New("database connection is nil")
+	}
+	cls := strings.TrimSpace(unitClass)
+	if cls == "" {
+		return errors.New("unitClass is required")
+	}
+	if cls == "corner_base" {
+		return errors.New("cannot delete corner_base")
+	}
+	_, err := Conn.Exec(`DELETE FROM spa_unit_configs WHERE unit_class = $1 AND is_base = FALSE`, cls)
+	if err != nil {
+		return err
+	}
+	return LoadSPAConfigCache()
 }

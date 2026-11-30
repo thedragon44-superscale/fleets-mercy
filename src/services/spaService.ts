@@ -1,0 +1,436 @@
+// src/services/spaService.ts
+import { API_BASE_URL } from '../config';
+import { SPUnitTemplateSummary } from './clusterService';
+import { getAuthHeaders } from './walletService';
+
+// --- SPACE PIRATE'S ARENA TYPES (1:1 with backend/internal/models/spa.go) ---
+
+export type SPASquadFormation = 'wedge' | 'line' | 'flank' | 'guard';
+export type SPASquadDoctrine =
+  | 'skirmish_seek'
+  | 'raid_harvesters'
+  | 'escort_harvesters'
+  | 'assault_base';
+export type SPABattalionStance = 'vanguard' | 'siege' | 'defensive';
+
+export interface SPARuleset {
+  rulesetId: number;
+  name: string;
+  arenaWidth: number;
+  arenaHeight: number;
+  targetClusterCount: number;
+  startingResource: number;
+  maxResourceMeter: number;
+  maxActiveUnitsPerSeat: number;
+  cargoDropTtlSec: number;
+  baseOffloadRadius: number;
+  squadCostMultiplier: number;
+  battalionCostMultiplier: number;
+  deployCooldownTicks: number;
+  countdownSec: number;
+  baseShieldRegenPerSec: number;
+  baseRegenDelaySec: number;
+  isActive: boolean;
+  updatedAt: string;
+}
+
+export interface SPAResource {
+  resourceKey: string;
+  enumCode: number;
+  displayName: string;
+  tier: 'common' | 'mid' | 'rare';
+  harvesterUnitClass: string;
+  yieldPerSec: number;
+  maxCargoValue: number;
+  spawnWeight: number;
+  colorHex: string;
+}
+
+export interface SPAUnitConfig {
+  unitClass: string;
+  displayName: string;
+  roleTag: string;
+  weightClass: number;
+  resourceCost: number;
+  isBase: boolean;
+  unifiedVitals: boolean;
+  isHarvester: boolean;
+  isCommandShip: boolean;
+  cargoCapacity: number;
+  harvestRatePerSec: number;
+  aiBehavior: string;
+  projType: string;
+  canFire: boolean;
+  shieldBase: number;
+  hullBase: number;
+  speed: number;
+  turnRate: number;
+  damagePerShot: number;
+  maxCooldown: number;
+  projectileSpeed: number;
+  projectileRange: number;
+  optimalRange: number;
+  maxAmmo: number;
+  cryoRadius: number;
+  cryoDurationSeconds: number;
+  cryoSlowFactor: number;
+  rallyAuraRadius: number;
+  isEnabled: boolean;
+}
+
+export interface SPASquadComp {
+  id: number;
+  name: string;
+  formation: SPASquadFormation;
+  doctrine: SPASquadDoctrine;
+  leaderSlot: number;
+  units: string[];
+}
+
+export interface SPABattalionComp {
+  id: number;
+  name: string;
+  stance: SPABattalionStance;
+  commandUnit: string;
+  units: string[];
+}
+
+export interface SPAPlayerLoadout {
+  loadoutId: number;
+  playerId: number;
+  slotIndex: number;
+  name: string;
+  individualUnits: string[];
+  squads: SPASquadComp[];
+  battalions: SPABattalionComp[];
+  updatedAt: string;
+}
+
+export interface SPAAIPreset {
+  presetKey: string;
+  displayName: string;
+  description: string;
+  isStarterDefault: boolean;
+  individualUnits: string[];
+  squads: SPASquadComp[];
+  battalions: SPABattalionComp[];
+  isEnabled: boolean;
+}
+
+export interface SPAConfigSnapshot {
+  ruleset: SPARuleset;
+  units: Record<string, SPAUnitConfig>;
+  resources: Record<string, SPAResource>;
+  aiPresets: SPAAIPreset[];
+}
+
+export interface SaveSPALoadoutRequest {
+  playerId?: number;
+  slotIndex: number;
+  name: string;
+  individualUnits: string[];
+  squads: SPASquadComp[];
+  battalions: SPABattalionComp[];
+}
+
+export interface SPARoomSummary {
+  roomId: string;
+  matchMode: 'pve' | 'pvp' | string;
+  phase: string;
+  humanCount: number;
+  aiCount: number;
+  openSlots: number;
+  hostUsername: string;
+}
+
+export interface SPALoadoutsResponse {
+  loadouts: SPAPlayerLoadout[];
+  starterDefault: SPAPlayerLoadout;
+}
+
+// --- COST HELPERS (Integer Math, matching backend/internal/db/spa_db.go) ---
+
+export function computeSPASquadCost(
+  sq: SPASquadComp,
+  units: Record<string, SPAUnitConfig>,
+  multiplier = 1.0
+): number {
+  if (!sq.units || sq.units.length === 0) return 0;
+  const mult = multiplier > 0 ? multiplier : 1.0;
+  let sum = 0;
+  for (const cls of sq.units) {
+    const cfg = units[cls];
+    if (!cfg || !cfg.isEnabled || cfg.isBase) return 0;
+    sum += Math.trunc(cfg.resourceCost);
+  }
+  return mult === 1.0 ? sum : Math.round(sum * mult);
+}
+
+export function computeSPABattalionCost(
+  bt: SPABattalionComp,
+  units: Record<string, SPAUnitConfig>,
+  multiplier = 1.0
+): number {
+  const mult = multiplier > 0 ? multiplier : 1.0;
+  let sum = 0;
+  let count = 0;
+  if (bt.commandUnit && bt.commandUnit.trim()) {
+    const cfg = units[bt.commandUnit];
+    if (!cfg || !cfg.isEnabled || cfg.isBase) return 0;
+    sum += Math.trunc(cfg.resourceCost);
+    count++;
+  }
+  for (const cls of bt.units || []) {
+    const cfg = units[cls];
+    if (!cfg || !cfg.isEnabled || cfg.isBase) return 0;
+    sum += Math.trunc(cfg.resourceCost);
+    count++;
+  }
+  if (count === 0) return 0;
+  return mult === 1.0 ? sum : Math.round(sum * mult);
+}
+
+async function readError(res: Response, fallback: string): Promise<string> {
+  try {
+    const text = await res.text();
+    return text.trim() || `${fallback} (HTTP ${res.status})`;
+  } catch {
+    return `${fallback} (HTTP ${res.status})`;
+  }
+}
+
+// --- REST API CALLS ---
+
+export async function fetchSPAConfig(): Promise<SPAConfigSnapshot> {
+  const res = await fetch(`${API_BASE_URL}/api/arena/sp/config`);
+  if (!res.ok) {
+    throw new Error(await readError(res, "Failed to load Space Pirate's Arena config"));
+  }
+  const data = (await res.json()) as SPAConfigSnapshot;
+  return {
+    ...data,
+    units: data.units || {},
+    resources: data.resources || {},
+    aiPresets: Array.isArray(data.aiPresets) ? data.aiPresets : [],
+  };
+}
+
+export async function fetchSPALoadouts(): Promise<SPALoadoutsResponse> {
+  const res = await fetch(`${API_BASE_URL}/api/arena/sp/loadouts`, {
+    headers: getAuthHeaders(),
+  });
+  if (!res.ok) {
+    throw new Error(await readError(res, 'Failed to load Arena Garage loadouts'));
+  }
+  const data = (await res.json()) as SPALoadoutsResponse;
+  return {
+    loadouts: Array.isArray(data.loadouts) ? data.loadouts : [],
+    starterDefault: data.starterDefault,
+  };
+}
+
+export async function saveSPALoadout(
+  req: SaveSPALoadoutRequest
+): Promise<{ success: boolean; loadout: SPAPlayerLoadout }> {
+  const res = await fetch(`${API_BASE_URL}/api/arena/sp/loadouts/save`, {
+    method: 'POST',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(req),
+  });
+  if (!res.ok) {
+    throw new Error(await readError(res, 'Failed to save Arena Garage loadout'));
+  }
+  return (await res.json()) as { success: boolean; loadout: SPAPlayerLoadout };
+}
+
+export async function fetchSPARooms(): Promise<SPARoomSummary[]> {
+  const res = await fetch(`${API_BASE_URL}/api/arena/sp/rooms`);
+  if (!res.ok) {
+    throw new Error(await readError(res, 'Failed to list Arena PvP rooms'));
+  }
+  const data = await res.json();
+  return Array.isArray(data) ? (data as SPARoomSummary[]) : [];
+}
+
+export async function createSPARoom(
+  mode: 'pve' | 'pvp'
+): Promise<{ success: boolean; roomId: string; mode: 'pve' | 'pvp' }> {
+  const res = await fetch(`${API_BASE_URL}/api/arena/sp/rooms/create`, {
+    method: 'POST',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ mode }),
+  });
+  if (!res.ok) {
+    throw new Error(await readError(res, 'Failed to create Arena room'));
+  }
+  return (await res.json()) as { success: boolean; roomId: string; mode: 'pve' | 'pvp' };
+}
+
+// --- SPACE PIRATE'S ARENA ADMIN TYPES & API (HOUSE_ADMIN ONLY) ---
+
+export interface SPAAdminConfigResponse {
+  ruleset: SPARuleset;
+  units: Record<string, SPAUnitConfig>;
+  resources: Record<string, SPAResource>;
+  unitTemplates: Record<string, SPUnitTemplateSummary>;
+}
+
+export interface SPAAIBehaviorOption {
+  value: string;
+  label: string;
+  summary: string;
+}
+
+export const SPA_AI_BEHAVIORS: SPAAIBehaviorOption[] = [
+  {
+    value: 'skirmish_seek',
+    label: 'Skirmish Seek',
+    summary: 'Engage enemy ships and disrupt loaded harvesters with decoupled strafing.',
+  },
+  {
+    value: 'harvester_hunter',
+    label: 'Harvester Hunter',
+    summary: 'Prioritize rival harvesters and cargo interception across the arena.',
+  },
+  {
+    value: 'raid_harvesters',
+    label: 'Raid Harvesters',
+    summary: 'Aggressive economy-raiding protocol targeting rival harvesters.',
+  },
+  {
+    value: 'escort_harvesters',
+    label: 'Escort Harvesters',
+    summary: 'Screen friendly harvesters and peel incoming raiders.',
+  },
+  {
+    value: 'escort_interceptor',
+    label: 'Escort Interceptor',
+    summary: 'Protect allied convoys and prioritize hostile combat escorts.',
+  },
+  {
+    value: 'aegis_repair',
+    label: 'Aegis Repair Loop',
+    summary: 'Seek damaged allies, heal shields/hull, then return to base to resupply.',
+  },
+  {
+    value: 'standoff_sniper',
+    label: 'Standoff Sniper',
+    summary: 'Engage heavy targets and harvesters from maximum optimal range.',
+  },
+  {
+    value: 'cryo_support',
+    label: 'Cryo Support',
+    summary: 'Target clustered hostiles and loaded harvesters with Cryo AoE slows.',
+  },
+  {
+    value: 'assault_base',
+    label: 'Assault Base',
+    summary: 'Push rival Corner Command Bases while engaging defenders in range.',
+  },
+  {
+    value: 'heavy_bounty_striker',
+    label: 'Heavy Striker',
+    summary: 'Focus high-tier harvesters, capital ships, and rival Corner Bases.',
+  },
+  {
+    value: 'battalion_anchor',
+    label: 'Battalion Anchor',
+    summary: 'Heavy frontline anchor emitting a passive shield rally aura.',
+  },
+  {
+    value: 'nearest_threat',
+    label: 'Nearest Threat',
+    summary: 'Engage the closest visible hostile target.',
+  },
+  {
+    value: 'harvester_gather_return',
+    label: 'Harvester Loop',
+    summary: 'Scoop dropped cargo pods, mine drifting nodes, and offload at base.',
+  },
+  {
+    value: 'base_point_defense',
+    label: 'Base Point Defense',
+    summary: 'Stationary corner citadel turret with out-of-combat shield regen.',
+  },
+];
+
+export function formatSPAAIBehaviorLabel(behavior: string): string {
+  const found = SPA_AI_BEHAVIORS.find((b) => b.value === behavior);
+  if (found) return found.label;
+  return behavior
+    .split('_')
+    .map((p) => (p ? p.charAt(0).toUpperCase() + p.slice(1) : ''))
+    .join(' ');
+}
+
+export async function adminFetchSPAConfig(): Promise<SPAAdminConfigResponse> {
+  const res = await fetch(`${API_BASE_URL}/api/admin/arena/sp/config`, {
+    headers: getAuthHeaders(),
+  });
+  if (!res.ok) {
+    throw new Error(await readError(res, "Failed to load Space Pirate's Arena admin config"));
+  }
+  const data = (await res.json()) as SPAAdminConfigResponse;
+  return {
+    ruleset: data.ruleset,
+    units: data.units || {},
+    resources: data.resources || {},
+    unitTemplates: data.unitTemplates || {},
+  };
+}
+
+export async function adminUpdateSPARuleset(
+  ruleset: SPARuleset
+): Promise<{ success: boolean; ruleset: SPARuleset }> {
+  const res = await fetch(`${API_BASE_URL}/api/admin/arena/sp/ruleset`, {
+    method: 'POST',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ ruleset }),
+  });
+  if (!res.ok) {
+    throw new Error(await readError(res, 'Failed to update Arena ruleset'));
+  }
+  return (await res.json()) as { success: boolean; ruleset: SPARuleset };
+}
+
+export async function adminUpdateSPAResource(
+  resource: SPAResource
+): Promise<{ success: boolean; resource: SPAResource }> {
+  const res = await fetch(`${API_BASE_URL}/api/admin/arena/sp/resource`, {
+    method: 'POST',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ resource }),
+  });
+  if (!res.ok) {
+    throw new Error(await readError(res, 'Failed to update Arena resource'));
+  }
+  return (await res.json()) as { success: boolean; resource: SPAResource };
+}
+
+export async function adminSaveSPAUnit(
+  unit: SPAUnitConfig
+): Promise<{ success: boolean; unit: SPAUnitConfig }> {
+  const res = await fetch(`${API_BASE_URL}/api/admin/arena/sp/unit`, {
+    method: 'POST',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ unit }),
+  });
+  if (!res.ok) {
+    throw new Error(await readError(res, 'Failed to save Arena unit'));
+  }
+  return (await res.json()) as { success: boolean; unit: SPAUnitConfig };
+}
+
+export async function adminDeleteSPAUnit(unitClass: string): Promise<{ success: boolean }> {
+  const res = await fetch(
+    `${API_BASE_URL}/api/admin/arena/sp/unit?unitClass=${encodeURIComponent(unitClass)}`,
+    {
+      method: 'DELETE',
+      headers: getAuthHeaders(),
+    }
+  );
+  if (!res.ok) {
+    throw new Error(await readError(res, 'Failed to remove Arena unit'));
+  }
+  return (await res.json()) as { success: boolean };
+}

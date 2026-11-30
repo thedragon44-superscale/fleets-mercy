@@ -400,6 +400,15 @@ export async function saveModeEnvPool(
   return await res.json();
 }
 
+export async function deleteModeEnvPool(poolId: number): Promise<{ success: boolean }> {
+  const res = await fetch(
+    `${API_BASE_URL}/api/env/pools?id=${encodeURIComponent(poolId)}`,
+    { method: 'DELETE' }
+  );
+  if (!res.ok) throw new Error(await readErr(res, 'Failed to delete mode env pool entry'));
+  return await res.json();
+}
+
 export async function fetchMapEnvPlacements(mapId: number): Promise<MapEnvPlacement[]> {
   const res = await fetch(
     `${API_BASE_URL}/api/env/placements?mapId=${encodeURIComponent(mapId)}`

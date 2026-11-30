@@ -226,17 +226,17 @@ export const MainMenu: React.FC<MainMenuProps> = ({
 
           {/* 4-COLUMN TACTICAL OPERATIONS ROW */}
           <section className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-            {/* 0. 100W Basic Match (PvP Model) */}
+            {/* 0. Space Pirate's Arena (PvE / PvP 2–4 Seat Harvest & Fleet Combat) */}
             <button
               type="button"
-              onClick={() => onNavigate('basic-match-loadout-select')}
+              onClick={() => onNavigate('space-pirates-arena')}
               className="group relative overflow-hidden text-left glass-panel rounded-2xl p-5 flex flex-col justify-between gap-5 cursor-pointer transition-all duration-250 hover:-translate-y-0.5 hover:border-emerald-400/50 hover:bg-[#0b1b22]/82 hover:shadow-[0_18px_44px_-12px_rgba(52,211,153,0.22)]"
             >
               <div className="pointer-events-none absolute top-0 left-0 right-0 h-[1px] bg-gradient-to-r from-emerald-400/65 via-cyan-400/25 to-transparent opacity-75 group-hover:opacity-100 transition-opacity" />
 
               <div className="flex items-start justify-between gap-3">
                 <div className="w-10 h-10 rounded-xl bg-emerald-500/12 border border-emerald-400/35 text-emerald-300 flex items-center justify-center shrink-0">
-                  <IconHangar size={20} />
+                  <IconCrown size={20} />
                 </div>
 
                 <img
@@ -249,25 +249,26 @@ export const MainMenu: React.FC<MainMenuProps> = ({
 
               <div>
                 <div className="text-[10px] font-mono uppercase tracking-[0.16em] text-emerald-300/90 mb-1">
-                  100W Fleet Command · PvP Model
+                  PvE / PvP · 2–4 Seats · 5,000 RES Goal
                 </div>
                 <h3 className="font-display text-2xl font-bold uppercase tracking-[0.06em] text-white">
-                  Basic Match 100W
+                  Space Pirate&apos;s Arena
                 </h3>
                 <p className="text-xs text-slate-400 leading-relaxed mt-1.5">
-                  Pilot your Flagship, deploy Garage squads &amp; battalions, harvest 5 resources,
-                  salvage wrecks, and battle adaptive 100W AI fleets.
+                  Pure harvest economy with stealable cargo pods, custom Arena Garage squads &amp;
+                  battalions, and 4-corner base warfare.
                 </p>
               </div>
 
               <div className="pt-3 border-t border-white/[0.07] flex items-center justify-between text-xs font-display font-bold uppercase tracking-[0.12em] text-emerald-300">
-                <span>Launch 100W Match</span>
+                <span>Enter Arena Lobby</span>
                 <IconArrowRight
                   size={15}
                   className="transition-transform group-hover:translate-x-1"
                 />
               </div>
             </button>
+
             {/* 1. 20v20 Team Deathmatch */}
             <button
               type="button"

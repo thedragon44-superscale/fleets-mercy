@@ -18,7 +18,12 @@ import { GlassSelect, GlassSelectOption } from '../../common/GlassSelect';
 import { MenuHeader } from '../../common/MenuHeader';
 import { MenuSpaceBackdrop } from '../../common/MenuSpaceBackdrop';
 import { IconCrown, IconRefresh, IconWallet } from '../../common/TacticalIcons';
+import {
+  SPAAdminConfigResponse,
+  adminFetchSPAConfig,
+} from '../../../services/spaService';
 import { SpacePiratesAdminCard } from './SpacePiratesAdminCard';
+import { SpacePiratesArenaAdminCard } from './SpacePiratesArenaAdminCard';
 
 export interface CasinoAdminDashboardProps {
   player: PlayerSession;
@@ -34,6 +39,7 @@ export const CasinoAdminDashboard: React.FC<CasinoAdminDashboardProps> = ({
   onBackToMenu,
 }) => {
   const [spAdminConfig, setSpAdminConfig] = useState<SPAdminConfigResponse | null>(null);
+  const [spaAdminConfig, setSpaAdminConfig] = useState<SPAAdminConfigResponse | null>(null);
   const [allPlayers, setAllPlayers] = useState<WalletSummary[]>([]);
   const [balanceCents, setBalanceCents] = useState<number>(player.balanceCents);
   const [loading, setLoading] = useState<boolean>(true);
@@ -54,15 +60,17 @@ export const CasinoAdminDashboard: React.FC<CasinoAdminDashboardProps> = ({
     setLoading(true);
     setError(null);
     try {
-      const [walletRes, playersList, spCfg] = await Promise.all([
+      const [walletRes, playersList, spCfg, spaCfg] = await Promise.all([
         fetchWallet(player.id),
         adminListPlayers(player.id),
         adminFetchSPConfig(player.id),
+        adminFetchSPAConfig().catch(() => null),
       ]);
       setBalanceCents(walletRes.wallet.balanceCents);
       onBalanceSync(walletRes.wallet.balanceCents);
       setAllPlayers(playersList);
       setSpAdminConfig(spCfg);
+      setSpaAdminConfig(spaCfg);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load Casino Admin data');
     } finally {
@@ -75,6 +83,12 @@ export const CasinoAdminDashboard: React.FC<CasinoAdminDashboardProps> = ({
     const spCfg = await adminFetchSPConfig(player.id);
     setSpAdminConfig(spCfg);
   }, [isAdmin, player.id]);
+
+  const refreshSPAOnly = useCallback(async () => {
+    if (!isAdmin) return;
+    const spaCfg = await adminFetchSPAConfig();
+    setSpaAdminConfig(spaCfg);
+  }, [isAdmin]);
 
   useEffect(() => {
     refreshAll();
@@ -272,7 +286,7 @@ export const CasinoAdminDashboard: React.FC<CasinoAdminDashboardProps> = ({
 
           <div className="flex items-center justify-between px-0.5">
             <span className="text-[10px] font-mono font-bold uppercase tracking-[0.16em] text-slate-400">
-              Casino Games (1 Active)
+              Casino Games (2 Active)
             </span>
           </div>
 
@@ -282,6 +296,11 @@ export const CasinoAdminDashboard: React.FC<CasinoAdminDashboardProps> = ({
               adminConfig={spAdminConfig}
               loading={loading}
               onRefreshConfig={refreshSPOnly}
+            />
+            <SpacePiratesArenaAdminCard
+              adminConfig={spaAdminConfig}
+              loading={loading}
+              onRefreshConfig={refreshSPAOnly}
             />
           </div>
         </div>

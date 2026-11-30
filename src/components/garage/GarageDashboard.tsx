@@ -189,7 +189,6 @@ export interface LoadoutData {
 interface GarageProps {
   player: { id: number; username: string };
   onLaunchPractice: (activeLoadout: LoadoutData) => void;
-  onLaunchBasicMatch?: (activeLoadout: LoadoutData) => void;
   onLogout: () => void;
   onNavigateHome: () => void;
 }
@@ -225,7 +224,6 @@ const formatStat = (val: number | undefined, suffix: string = ''): string => {
 export const GarageDashboard: React.FC<GarageProps> = ({
   player,
   onLaunchPractice,
-  onLaunchBasicMatch,
   onLogout,
   onNavigateHome,
 }) => {
@@ -993,32 +991,12 @@ export const GarageDashboard: React.FC<GarageProps> = ({
             </div>
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-3 shrink-0">
-            {onLaunchBasicMatch && (
-              <button
-                type="button"
-                disabled={isOverCapacity || totalWeight === 0}
-                onClick={async () => {
-                  await saveCurrentLoadout();
-                  onLaunchBasicMatch({ ...activeLoadout, tacticalConfig: buildSynchronizedTacticalConfig() });
-                }}
-                className={`w-full font-display font-bold py-2.5 rounded-xl text-sm uppercase tracking-[0.12em] inline-flex items-center justify-center gap-2 transition-all ${
-                  isOverCapacity || totalWeight === 0
-                    ? 'bg-white/[0.05] text-slate-500 border border-white/10 cursor-not-allowed'
-                    : 'bg-gradient-to-r from-emerald-400 to-cyan-400 hover:from-emerald-300 hover:to-cyan-300 text-slate-950 shadow-[0_8px_24px_rgba(52,211,153,0.28)] cursor-pointer'
-                }`}
-              >
-                <span>{isOverCapacity ? 'Over 100W Cap' : 'Launch 100W Basic Match'}</span>
-                {!isOverCapacity && totalWeight > 0 && <IconArrowRight size={15} />}
-              </button>
-            )}
+          <div className="mt-3 shrink-0">
             <button
               type="button"
               disabled={isOverCapacity || totalWeight === 0}
               onClick={() => onLaunchPractice(activeLoadout)}
               className={`w-full font-display font-bold py-2.5 rounded-xl text-sm uppercase tracking-[0.12em] inline-flex items-center justify-center gap-2 transition-all ${
-                !onLaunchBasicMatch ? 'sm:col-span-2 ' : ''
-              }${
                 isOverCapacity || totalWeight === 0
                   ? 'bg-white/[0.05] text-slate-500 border border-white/10 cursor-not-allowed'
                   : 'bg-gradient-to-r from-cyan-400 to-sky-400 hover:from-cyan-300 hover:to-sky-300 text-slate-950 shadow-[0_8px_24px_rgba(34,211,238,0.28)] cursor-pointer'

@@ -226,16 +226,7 @@ func NewArenaRoom(roomID, matchMode string, cfg models.SPAConfigSnapshot) *Arena
 
 func (r *ArenaRoom) resetSeatsLocked() {
 	for i := 0; i < MaxSeats; i++ {
-		r.seats[i] = Seat{SeatIndex: int8(i), Kind: SpacePiratesArena.SeatKindClosed}
-	}
-	// PvE default lobby: seat 0 awaits the human host, seat 3 (opposite corner) is a Tactician AI
-	if r.matchMode == "pve" {
-		r.seats[0].Kind = SpacePiratesArena.SeatKindHuman
-		r.configureAISeatLocked(3, SpacePiratesArena.AIDifficultyTactician, "")
-	} else {
-		for i := 0; i < MaxSeats; i++ {
-			r.seats[i].Kind = SpacePiratesArena.SeatKindHuman
-		}
+		r.seats[i] = Seat{SeatIndex: int8(i), Kind: SpacePiratesArena.SeatKindHuman}
 	}
 }
 
@@ -366,7 +357,7 @@ func (r *ArenaRoom) handleAction(client *arenaClient, act DecodedClientAction) {
 
 	case SpacePiratesArena.ClientActionTypeConfigureSeat:
 		r.mu.Lock()
-		if r.isHostLocked(client) && r.phase == SpacePiratesArena.MatchPhaseLobby {
+		if (r.isHostLocked(client) || r.hostSeat < 0) && r.phase == SpacePiratesArena.MatchPhaseLobby {
 			r.handleConfigureSeatLocked(act)
 		}
 		r.mu.Unlock()
@@ -494,15 +485,21 @@ func (r *ArenaRoom) handleConfigureSeatLocked(act DecodedClientAction) {
 	}
 	s := &r.seats[idx]
 	if s.Occupied && s.Kind == SpacePiratesArena.SeatKindHuman {
-		return // never kick a seated human via configure
+		if act.SeatKind != SpacePiratesArena.SeatKindHuman {
+			return // clear the human seat first before switching it to AI/Closed
+		}
+		r.vacateSeatLocked(idx, "cleared")
+		return
 	}
 	switch act.SeatKind {
 	case SpacePiratesArena.SeatKindAI:
 		r.configureAISeatLocked(idx, act.AIDifficulty, act.AIPresetKey)
 	case SpacePiratesArena.SeatKindHuman:
 		r.seats[idx] = Seat{SeatIndex: idx, Kind: SpacePiratesArena.SeatKindHuman}
+		r.seatConn[idx] = nil
 	default:
 		r.seats[idx] = Seat{SeatIndex: idx, Kind: SpacePiratesArena.SeatKindClosed}
+		r.seatConn[idx] = nil
 	}
 }
 
@@ -655,11 +652,7 @@ func (r *ArenaRoom) resetToLobbyLocked() {
 	for i := 0; i < MaxSeats; i++ {
 		s := &r.seats[i]
 		if !s.Occupied {
-			kind := SpacePiratesArena.SeatKindClosed
-			if r.matchMode == "pvp" || int8(i) == 0 {
-				kind = SpacePiratesArena.SeatKindHuman
-			}
-			r.seats[i] = Seat{SeatIndex: int8(i), Kind: kind}
+			r.seats[i] = Seat{SeatIndex: int8(i), Kind: SpacePiratesArena.SeatKindHuman}
 			r.seatConn[i] = nil
 			continue
 		}
@@ -694,23 +687,11 @@ func (r *ArenaRoom) countSeatUnits(seatIdx int8) (ships int, harvesters int) {
 	return
 }
 
-func loadoutHasUnit(l models.SPAPlayerLoadout, cls string) bool {
-	for _, c := range l.IndividualUnits {
-		if c == cls {
-			return true
-		}
-	}
-	return false
-}
-
 func (r *ArenaRoom) deployIndividualUnitLocked(seatIdx int8, unitClass string) bool {
 	if !r.canDeployLocked(seatIdx) {
 		return false
 	}
 	s := &r.seats[seatIdx]
-	if !loadoutHasUnit(s.Loadout, unitClass) {
-		return false
-	}
 	cfg, ok := r.config.Units[unitClass]
 	if !ok || !cfg.IsEnabled || cfg.IsBase || cfg.ResourceCost > s.ResourceCurrent {
 		return false
@@ -903,6 +884,10 @@ func (r *ArenaRoom) spawnUnitLocked(
 		u.FlankSide = 1
 	} else {
 		u.FlankSide = -1
+	}
+	if unitClass == "aegis_repair" || cfg.AIBehavior == "aegis_repair" {
+		u.RepairSupplyMax = 600.0
+		u.RepairSupply = u.RepairSupplyMax
 	}
 	if cfg.UnifiedVitals {
 		u.UnifiedShield = cfg.ShieldBase
@@ -1123,6 +1108,7 @@ func (r *ArenaRoom) stepProjectilesLocked() {
 			if p.ProjType == "cryo" {
 				r.detonateCryoLocked(p, t.Pos)
 			}
+			t.LastAttackerID = p.ShooterUnitID
 			t.LastAttackerSeat = p.SeatIndex
 			t.LastAttackedTick = r.tick
 			if t.IsBase {

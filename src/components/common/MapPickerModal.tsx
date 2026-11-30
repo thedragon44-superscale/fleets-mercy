@@ -12,7 +12,7 @@ import {
 } from './TacticalIcons';
 
 export interface MapPickerModalProps {
-  mode: 'sandbox' | 'tdm' | 'basic-match';
+  mode: 'sandbox' | 'tdm';
   subtitle?: string;
   backLabel?: string;
   onBack: () => void;
@@ -33,8 +33,7 @@ export const MapPickerModal: React.FC<MapPickerModalProps> = ({
   const [loading, setLoading] = useState<boolean>(true);
 
   const isTdm = mode === 'tdm';
-  const isBasicMatch = mode === 'basic-match';
-  const isCyanAccent = isTdm || isBasicMatch;
+  const isCyanAccent = isTdm;
 
   const loadMaps = () => {
     setLoading(true);
@@ -61,27 +60,16 @@ export const MapPickerModal: React.FC<MapPickerModalProps> = ({
       <MenuSpaceBackdrop accentTint={isCyanAccent ? 'cyan' : 'amber'} />
 
       <MenuHeader
-        title={
-          isBasicMatch
-            ? '100W Basic Match (PvP Model)'
-            : isTdm
-            ? '20v20 Team Deathmatch'
-            : 'Unit Testing Sandbox'
-        }
+        title={isTdm ? '20v20 Team Deathmatch' : 'Unit Testing Sandbox'}
         subtitle={
           subtitle ||
-          (isBasicMatch
-            ? 'Step 2 of 2 · Select Battle Sector · 100W Fleet Command & Fog of War'
-            : isTdm
+          (isTdm
             ? 'Select Battle Sector · PostgreSQL Universal Maps'
             : 'Select Operational Sector · 60Hz Tactical Laboratory')
         }
         accent={isCyanAccent ? 'cyan' : 'amber'}
         icon={<IconMap size={18} />}
-        backLabel={
-          backLabel ||
-          (isTdm ? 'Unit Selection' : isBasicMatch ? 'Fleet Loadout' : 'Command Bridge')
-        }
+        backLabel={backLabel || (isTdm ? 'Unit Selection' : 'Command Bridge')}
         onBack={onBack}
         rightSlot={
           <>
@@ -150,13 +138,7 @@ export const MapPickerModal: React.FC<MapPickerModalProps> = ({
                 <p className="text-xs text-slate-400 max-w-md leading-relaxed">
                   Maps are 100% data-driven — create and save at least one sector in the{' '}
                   <span className="text-sky-300 font-semibold">Universal Map Builder</span> before
-                  launching{' '}
-                  {isBasicMatch
-                    ? '100W Basic Match'
-                    : isTdm
-                    ? '20v20 Team Deathmatch'
-                    : 'Unit Testing Sandbox'}
-                  .
+                  launching {isTdm ? '20v20 Team Deathmatch' : 'Unit Testing Sandbox'}.
                 </p>
                 <button
                   type="button"
@@ -290,11 +272,7 @@ export const MapPickerModal: React.FC<MapPickerModalProps> = ({
               }`}
             >
               <span>
-                {isBasicMatch
-                  ? 'Deploy 100W Basic Match'
-                  : isTdm
-                  ? 'Deploy 20v20 Skirmish Match'
-                  : 'Launch Unit Testing Sandbox'}
+                {isTdm ? 'Deploy 20v20 Skirmish Match' : 'Launch Unit Testing Sandbox'}
               </span>
               <IconArrowRight size={15} />
             </button>

@@ -4,10 +4,14 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ENV_OBJECT_TYPE_META,
   EnvBlueprint,
+  ModeEnvPoolEntry,
   SPEnvPoolEntry,
+  deleteModeEnvPool,
   deleteSPEnvPoolEntry,
   fetchEnvBlueprints,
+  fetchModeEnvPools,
   fetchSPEnvPool,
+  saveModeEnvPool,
   saveSPEnvPoolEntry,
 } from '../../services/envService';
 import { GlassSelect, GlassSelectOption } from '../common/GlassSelect';
@@ -15,6 +19,7 @@ import { IconChevronDown, IconLayers, IconPlus, IconTrash } from '../common/Tact
 
 export interface SpawnPoolManagerPanelProps {
   rulesetId: number;
+  gameMode?: 'space_pirates' | 'space_pirates_arena';
   className?: string;
   embedded?: boolean;
 }
@@ -56,6 +61,25 @@ function toEditableRow(entry: SPEnvPoolEntry): EditablePoolRow {
   };
 }
 
+function modeEntryToEditableRow(entry: ModeEnvPoolEntry): EditablePoolRow {
+  return {
+    poolId: entry.poolId,
+    rulesetId: entry.rulesetId,
+    blueprintId: entry.blueprintId,
+    spawnWeight: entry.spawnWeight,
+    maxConcurrent: entry.maxConcurrent,
+    scaleOverride:
+      entry.scaleOverride !== null && entry.scaleOverride !== undefined
+        ? String(entry.scaleOverride)
+        : '',
+    speedMin: '',
+    speedMax: '',
+    minWraps: '',
+    maxWraps: '',
+    dirty: false,
+  };
+}
+
 function parseOptionalFloat(raw: string): number | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
@@ -72,9 +96,11 @@ function parseOptionalInt(raw: string): number | null {
 
 export const SpawnPoolManagerPanel: React.FC<SpawnPoolManagerPanelProps> = ({
   rulesetId,
+  gameMode = 'space_pirates',
   className = '',
   embedded = false,
 }) => {
+  const isModePool = gameMode !== 'space_pirates';
   const [blueprints, setBlueprints] = useState<EnvBlueprint[]>([]);
   const [rows, setRows] = useState<EditablePoolRow[]>([]);
   const [selectedBlueprintId, setSelectedBlueprintId] = useState<number>(0);
@@ -88,24 +114,38 @@ export const SpawnPoolManagerPanel: React.FC<SpawnPoolManagerPanelProps> = ({
     setLoading(true);
     setErrorMsg(null);
     try {
-      const [bpList, poolList] = await Promise.all([
-        fetchEnvBlueprints(),
-        fetchSPEnvPool(rulesetId),
-      ]);
-      setBlueprints(bpList);
-      // Only show active pool entries; legacy disabled rows remain untouched in PostgreSQL
-      setRows(poolList.filter((e) => e.isEnabled).map(toEditableRow));
-      setSelectedBlueprintId((prev) =>
-        prev > 0 && bpList.some((b) => b.blueprintId === prev)
-          ? prev
-          : bpList[0]?.blueprintId ?? 0
-      );
+      if (isModePool) {
+        const [bpList, poolList] = await Promise.all([
+          fetchEnvBlueprints(),
+          fetchModeEnvPools(gameMode, rulesetId),
+        ]);
+        setBlueprints(bpList);
+        setRows(poolList.filter((e) => e.isEnabled).map(modeEntryToEditableRow));
+        setSelectedBlueprintId((prev) =>
+          prev > 0 && bpList.some((b) => b.blueprintId === prev)
+            ? prev
+            : bpList[0]?.blueprintId ?? 0
+        );
+      } else {
+        const [bpList, poolList] = await Promise.all([
+          fetchEnvBlueprints(),
+          fetchSPEnvPool(rulesetId),
+        ]);
+        setBlueprints(bpList);
+        // Only show active pool entries; legacy disabled rows remain untouched in PostgreSQL
+        setRows(poolList.filter((e) => e.isEnabled).map(toEditableRow));
+        setSelectedBlueprintId((prev) =>
+          prev > 0 && bpList.some((b) => b.blueprintId === prev)
+            ? prev
+            : bpList[0]?.blueprintId ?? 0
+        );
+      }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to load Space Pirates spawn pool');
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to load spawn pool');
     } finally {
       setLoading(false);
     }
-  }, [rulesetId]);
+  }, [gameMode, isModePool, rulesetId]);
 
   useEffect(() => {
     loadPool();
@@ -148,23 +188,35 @@ export const SpawnPoolManagerPanel: React.FC<SpawnPoolManagerPanelProps> = ({
     try {
       const bp = bpById.get(selectedBlueprintId);
       const isGiant = bp?.objectType === 'gas_giant' || bp?.objectType === 'major_world';
-      const saved = await saveSPEnvPoolEntry({
-        rulesetId: rulesetId || 1,
-        blueprintId: selectedBlueprintId,
-        spawnWeight: isGiant ? 8 : 15,
-        maxConcurrent: isGiant ? 1 : 2,
-        scaleOverride:
-          bp?.objectType === 'gas_giant'
-            ? 0.65
-            : bp?.objectType === 'major_world'
-            ? 0.6
-            : null,
-        speedMin: null,
-        speedMax: null,
-        minWraps: null,
-        maxWraps: null,
-        isEnabled: true,
-      });
+      const defaultScale =
+        bp?.objectType === 'gas_giant'
+          ? 0.65
+          : bp?.objectType === 'major_world'
+          ? 0.6
+          : null;
+
+      const saved = isModePool
+        ? await saveModeEnvPool({
+            gameMode,
+            rulesetId: rulesetId || 1,
+            blueprintId: selectedBlueprintId,
+            spawnWeight: isGiant ? 8 : 15,
+            maxConcurrent: isGiant ? 1 : 2,
+            scaleOverride: defaultScale,
+            isEnabled: true,
+          })
+        : await saveSPEnvPoolEntry({
+            rulesetId: rulesetId || 1,
+            blueprintId: selectedBlueprintId,
+            spawnWeight: isGiant ? 8 : 15,
+            maxConcurrent: isGiant ? 1 : 2,
+            scaleOverride: defaultScale,
+            speedMin: null,
+            speedMax: null,
+            minWraps: null,
+            maxWraps: null,
+            isEnabled: true,
+          });
       await loadPool();
       if (saved?.poolId) {
         setExpandedPoolId(saved.poolId);
@@ -182,19 +234,32 @@ export const SpawnPoolManagerPanel: React.FC<SpawnPoolManagerPanelProps> = ({
     setErrorMsg(null);
     setStatusMsg(null);
     try {
-      await saveSPEnvPoolEntry({
-        poolId: row.poolId,
-        rulesetId: row.rulesetId || rulesetId || 1,
-        blueprintId: row.blueprintId,
-        spawnWeight: Math.max(1, Math.floor(row.spawnWeight) || 10),
-        maxConcurrent: Math.max(1, Math.floor(row.maxConcurrent) || 1),
-        scaleOverride: parseOptionalFloat(row.scaleOverride),
-        speedMin: parseOptionalFloat(row.speedMin),
-        speedMax: parseOptionalFloat(row.speedMax),
-        minWraps: parseOptionalInt(row.minWraps),
-        maxWraps: parseOptionalInt(row.maxWraps),
-        isEnabled: true,
-      });
+      if (isModePool) {
+        await saveModeEnvPool({
+          poolId: row.poolId,
+          gameMode,
+          rulesetId: row.rulesetId || rulesetId || 1,
+          blueprintId: row.blueprintId,
+          spawnWeight: Math.max(1, Math.floor(row.spawnWeight) || 10),
+          maxConcurrent: Math.max(1, Math.floor(row.maxConcurrent) || 1),
+          scaleOverride: parseOptionalFloat(row.scaleOverride),
+          isEnabled: true,
+        });
+      } else {
+        await saveSPEnvPoolEntry({
+          poolId: row.poolId,
+          rulesetId: row.rulesetId || rulesetId || 1,
+          blueprintId: row.blueprintId,
+          spawnWeight: Math.max(1, Math.floor(row.spawnWeight) || 10),
+          maxConcurrent: Math.max(1, Math.floor(row.maxConcurrent) || 1),
+          scaleOverride: parseOptionalFloat(row.scaleOverride),
+          speedMin: parseOptionalFloat(row.speedMin),
+          speedMax: parseOptionalFloat(row.speedMax),
+          minWraps: parseOptionalInt(row.minWraps),
+          maxWraps: parseOptionalInt(row.maxWraps),
+          isEnabled: true,
+        });
+      }
       await loadPool();
       setStatusMsg(`Saved #${row.poolId} (applies to new rooms).`);
     } catch (err) {
@@ -210,7 +275,11 @@ export const SpawnPoolManagerPanel: React.FC<SpawnPoolManagerPanelProps> = ({
     setErrorMsg(null);
     setStatusMsg(null);
     try {
-      await deleteSPEnvPoolEntry(poolId);
+      if (isModePool) {
+        await deleteModeEnvPool(poolId);
+      } else {
+        await deleteSPEnvPoolEntry(poolId);
+      }
       setExpandedPoolId((prev) => (prev === poolId ? null : prev));
       await loadPool();
       setStatusMsg(`Removed #${poolId} from pool (applies to new rooms).`);
@@ -390,54 +459,58 @@ export const SpawnPoolManagerPanel: React.FC<SpawnPoolManagerPanelProps> = ({
                   {isExpanded && (
                     <div className="px-2.5 pb-2.5 pt-2 border-t border-white/[0.07] bg-[#040814]/45 rounded-b-lg flex flex-col gap-2">
                       <div className="flex flex-wrap items-end gap-1.5 text-[9px]">
-                        <label className="flex flex-col gap-0.5" title="Minimum Drift Speed">
-                          <span className="font-mono uppercase text-slate-400">Spd−</span>
-                          <input
-                            type="number"
-                            step="0.05"
-                            min="0"
-                            placeholder={bp ? String(bp.motionProfile.speed_min) : 'BP'}
-                            value={row.speedMin}
-                            onChange={(e) => patchRow(row.poolId, { speedMin: e.target.value })}
-                            className={inputClass}
-                          />
-                        </label>
-                        <label className="flex flex-col gap-0.5" title="Maximum Drift Speed">
-                          <span className="font-mono uppercase text-slate-400">Spd+</span>
-                          <input
-                            type="number"
-                            step="0.05"
-                            min="0"
-                            placeholder={bp ? String(bp.motionProfile.speed_max) : 'BP'}
-                            value={row.speedMax}
-                            onChange={(e) => patchRow(row.poolId, { speedMax: e.target.value })}
-                            className={inputClass}
-                          />
-                        </label>
-                        <label className="flex flex-col gap-0.5" title="Minimum Arena Wraps">
-                          <span className="font-mono uppercase text-slate-400">Wrp−</span>
-                          <input
-                            type="number"
-                            min="0"
-                            max="20"
-                            placeholder={bp ? String(bp.motionProfile.min_wraps) : 'BP'}
-                            value={row.minWraps}
-                            onChange={(e) => patchRow(row.poolId, { minWraps: e.target.value })}
-                            className="w-14 px-1.5 py-0.5 h-7 rounded-md bg-[#040814]/90 border border-white/10 focus:border-cyan-400/60 focus:outline-none text-slate-100 font-mono text-[11px]"
-                          />
-                        </label>
-                        <label className="flex flex-col gap-0.5" title="Maximum Arena Wraps">
-                          <span className="font-mono uppercase text-slate-400">Wrp+</span>
-                          <input
-                            type="number"
-                            min="0"
-                            max="20"
-                            placeholder={bp ? String(bp.motionProfile.max_wraps) : 'BP'}
-                            value={row.maxWraps}
-                            onChange={(e) => patchRow(row.poolId, { maxWraps: e.target.value })}
-                            className="w-14 px-1.5 py-0.5 h-7 rounded-md bg-[#040814]/90 border border-white/10 focus:border-cyan-400/60 focus:outline-none text-slate-100 font-mono text-[11px]"
-                          />
-                        </label>
+                        {!isModePool && (
+                          <>
+                            <label className="flex flex-col gap-0.5" title="Minimum Drift Speed">
+                              <span className="font-mono uppercase text-slate-400">Spd−</span>
+                              <input
+                                type="number"
+                                step="0.05"
+                                min="0"
+                                placeholder={bp ? String(bp.motionProfile.speed_min) : 'BP'}
+                                value={row.speedMin}
+                                onChange={(e) => patchRow(row.poolId, { speedMin: e.target.value })}
+                                className={inputClass}
+                              />
+                            </label>
+                            <label className="flex flex-col gap-0.5" title="Maximum Drift Speed">
+                              <span className="font-mono uppercase text-slate-400">Spd+</span>
+                              <input
+                                type="number"
+                                step="0.05"
+                                min="0"
+                                placeholder={bp ? String(bp.motionProfile.speed_max) : 'BP'}
+                                value={row.speedMax}
+                                onChange={(e) => patchRow(row.poolId, { speedMax: e.target.value })}
+                                className={inputClass}
+                              />
+                            </label>
+                            <label className="flex flex-col gap-0.5" title="Minimum Arena Wraps">
+                              <span className="font-mono uppercase text-slate-400">Wrp−</span>
+                              <input
+                                type="number"
+                                min="0"
+                                max="20"
+                                placeholder={bp ? String(bp.motionProfile.min_wraps) : 'BP'}
+                                value={row.minWraps}
+                                onChange={(e) => patchRow(row.poolId, { minWraps: e.target.value })}
+                                className="w-14 px-1.5 py-0.5 h-7 rounded-md bg-[#040814]/90 border border-white/10 focus:border-cyan-400/60 focus:outline-none text-slate-100 font-mono text-[11px]"
+                              />
+                            </label>
+                            <label className="flex flex-col gap-0.5" title="Maximum Arena Wraps">
+                              <span className="font-mono uppercase text-slate-400">Wrp+</span>
+                              <input
+                                type="number"
+                                min="0"
+                                max="20"
+                                placeholder={bp ? String(bp.motionProfile.max_wraps) : 'BP'}
+                                value={row.maxWraps}
+                                onChange={(e) => patchRow(row.poolId, { maxWraps: e.target.value })}
+                                className="w-14 px-1.5 py-0.5 h-7 rounded-md bg-[#040814]/90 border border-white/10 focus:border-cyan-400/60 focus:outline-none text-slate-100 font-mono text-[11px]"
+                              />
+                            </label>
+                          </>
+                        )}
                         <label className="flex flex-col gap-0.5" title="Spawn Weight">
                           <span className="font-mono uppercase text-slate-400">Weight</span>
                           <input

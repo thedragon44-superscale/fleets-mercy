@@ -106,15 +106,20 @@ type Unit struct {
 	OptimalRange     float64
 	ProjType         string
 	CanFire          bool
+	LastAttackerID   string
 	LastAttackerSeat int8
 	LastAttackedTick uint64
 	LastDamagedTick  uint64
 
-	// Cryo & Rally Support
+	// Cryo, Rally & Repair Resupply Loop
 	CryoRadius      float64
 	CryoDuration    int
 	CryoSlow        float64
 	RallyAuraRadius float64
+	RepairSupply    float64
+	RepairSupplyMax float64
+	RepairTargetID  string
+	SweepPhase      float64
 
 	// Env physics runtime state
 	IsStealthed  bool
