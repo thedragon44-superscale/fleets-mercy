@@ -1,5 +1,6 @@
 // src/components/spacePiratesArena/ArenaLobbyView.tsx
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   SPAConnectionStatus,
   SPAHudState,
@@ -12,12 +13,14 @@ import {
 import { MapDefinition } from '../../services/mapService';
 import {
   LoreAISnapshot,
+  SPAAICommander,
   SPAConfigSnapshot,
   SPAPlayerLoadout,
 } from '../../services/spaService';
 import { ARENA_SEAT_COLORS } from './ArenaViewport';
 import { ArenaDockingCard } from './ArenaDockingCard';
 import { GlassSelect, GlassSelectOption } from '../common/GlassSelect';
+import { IconCheck, IconClose, IconMap } from '../common/TacticalIcons';
 
 export interface ArenaLobbyViewProps {
   playerId: number;
@@ -43,7 +46,8 @@ export interface ArenaLobbyViewProps {
     presetKey?: string,
     aiCommanderId?: number
   ) => void;
-  onSetMap: (mapId: number) => void;
+  onSetMap?: (mapId: number) => void;
+  onOpenMapPicker?: () => void;
   onStartMatch: () => void;
   onExitToMenu: () => void;
 }
@@ -74,10 +78,21 @@ export const ArenaLobbyView: React.FC<ArenaLobbyViewProps> = ({
   onJoinSeat,
   onLeaveSeat,
   onConfigureSeat,
-  onSetMap,
+  onOpenMapPicker,
   onStartMatch,
   onExitToMenu,
 }) => {
+  const [commanderPickerSeatIdx, setCommanderPickerSeatIdx] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (commanderPickerSeatIdx === null) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCommanderPickerSeatIdx(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [commanderPickerSeatIdx]);
+
   const aiPresetOptions = useMemo<GlassSelectOption[]>(
     () =>
       config.aiPresets.map((p) => ({
@@ -87,47 +102,32 @@ export const ArenaLobbyView: React.FC<ArenaLobbyViewProps> = ({
     [config.aiPresets]
   );
 
-  const aiCommanderOptions = useMemo<GlassSelectOption[]>(() => {
-    const opts: GlassSelectOption[] = [
-      { value: '0', label: 'Generic AI Preset', dotColor: '#64748b' },
-    ];
-    for (const cmd of loreAI?.commanders || []) {
-      if (!cmd.isEnabled) continue;
-      const prefix = cmd.rankAbbr ? `${cmd.rankAbbr} ` : '';
-      const suffix = cmd.navyName ? ` · ${cmd.navyName}` : '';
-      opts.push({
-        value: String(cmd.commanderId),
-        label: `${prefix}${cmd.name}${suffix}`,
-        dotColor: cmd.navyAccentColor || '#38bdf8',
-      });
-    }
-    return opts;
-  }, [loreAI]);
+  const enabledCommanders = useMemo<SPAAICommander[]>(
+    () => (loreAI?.commanders || []).filter((c) => c.isEnabled),
+    [loreAI]
+  );
 
-  const mapOptions = useMemo<GlassSelectOption[]>(() => {
-    const opts: GlassSelectOption[] = [
-      { value: '0', label: 'Dynamic Default Arena', dotColor: '#22d3ee' },
-    ];
-    for (const m of arenaMaps) {
-      opts.push({
-        value: String(m.id),
-        label: `${m.name} (${Math.round(m.width)}×${Math.round(m.height)})`,
-        dotColor: '#fbbf24',
-      });
-    }
-    return opts;
-  }, [arenaMaps]);
+  const commanderById = useMemo(() => {
+    const map = new Map<number, SPAAICommander>();
+    for (const c of enabledCommanders) map.set(c.commanderId, c);
+    return map;
+  }, [enabledCommanders]);
 
   const selectedMap = useMemo(
     () => arenaMaps.find((m) => m.id === hud.mapId) || null,
     [arenaMaps, hud.mapId]
   );
 
+  const hasValidArenaMap = Boolean(selectedMap);
   const occupiedCount = hud.seats.filter((s) => s.occupied).length;
   const hasAnyHumanSeated = hud.seats.some((s) => s.occupied && s.kind === SeatKind.Human);
   const canManageSeats = isHost || !hasAnyHumanSeated;
   const minPlayers = Math.max(1, config.ruleset.minPlayersToStart || 2);
-  const canStart = isHost && occupiedCount >= minPlayers && status === 'connected';
+  const canStart =
+    isHost && hasValidArenaMap && occupiedCount >= minPlayers && status === 'connected';
+
+  const pickerSeat =
+    commanderPickerSeatIdx !== null ? hud.seats[commanderPickerSeatIdx] || null : null;
 
   return (
     <div className="fixed inset-0 w-screen h-screen bg-[#050811] text-slate-100 flex flex-col overflow-hidden select-none">
@@ -172,33 +172,54 @@ export const ArenaLobbyView: React.FC<ArenaLobbyViewProps> = ({
                 </div>
               </div>
 
-              {/* Arena Map Selector */}
-              <div className="mb-4 p-3 rounded-xl bg-[#070c18]/90 border border-white/[0.08] flex flex-col gap-1.5">
-                <div className="flex items-center justify-between text-[10px] font-mono uppercase text-slate-400">
-                  <span>Arena Map</span>
-                  {selectedMap ? (
-                    <span className="text-amber-300">
-                      {selectedMap.placementCount ?? 0} Landmarks · Max{' '}
-                      {selectedMap.maxFloatingObjects ?? 0} Floaters
+              {/* Arena Map Selection Bar */}
+              <div
+                className={`mb-4 p-3 rounded-xl bg-[#070c18]/90 border flex items-center justify-between gap-3 ${
+                  hasValidArenaMap ? 'border-cyan-400/35' : 'border-amber-400/45'
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-wider">
+                    <IconMap
+                      size={12}
+                      className={hasValidArenaMap ? 'text-cyan-300' : 'text-amber-300'}
+                    />
+                    <span className={hasValidArenaMap ? 'text-cyan-300' : 'text-amber-300'}>
+                      Arena Map
                     </span>
+                  </div>
+                  {selectedMap ? (
+                    <>
+                      <div className="text-sm font-display font-bold uppercase tracking-wide text-white truncate mt-0.5">
+                        {selectedMap.name}
+                      </div>
+                      <div className="text-[10px] font-mono text-slate-400">
+                        {Math.round(selectedMap.width)}×{Math.round(selectedMap.height)} ·{' '}
+                        <strong className="text-amber-300">
+                          {selectedMap.placementCount ?? 0}
+                        </strong>{' '}
+                        Landmarks · Max{' '}
+                        <strong className="text-sky-300">
+                          {selectedMap.maxFloatingObjects ?? 0}
+                        </strong>{' '}
+                        Floaters
+                      </div>
+                    </>
                   ) : (
-                    <span className="text-cyan-300">Dynamic Spawner</span>
+                    <div className="text-xs font-mono font-bold text-amber-300 mt-0.5">
+                      No Arena Map Selected — Choose Map Required
+                    </div>
                   )}
                 </div>
-                {canManageSeats ? (
-                  <GlassSelect
-                    value={String(hud.mapId || 0)}
-                    options={mapOptions}
-                    onChange={(val) => onSetMap(Number(val))}
-                    accent="amber"
-                    size="xs"
-                    title="Select Arena Map"
-                    className="w-full"
-                  />
-                ) : (
-                  <div className="text-xs font-mono font-bold text-white">
-                    {selectedMap ? selectedMap.name : 'Dynamic Default Arena'}
-                  </div>
+
+                {canManageSeats && onOpenMapPicker && (
+                  <button
+                    type="button"
+                    onClick={onOpenMapPicker}
+                    className="px-3 py-2 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/45 text-cyan-200 font-display text-xs font-bold uppercase tracking-wider cursor-pointer transition shrink-0"
+                  >
+                    {selectedMap ? 'Change Map' : 'Choose Map'}
+                  </button>
                 )}
               </div>
 
@@ -315,68 +336,107 @@ export const ArenaLobbyView: React.FC<ArenaLobbyViewProps> = ({
                             ))}
                           </div>
 
-                          {seat.kind === SeatKind.AI && (
-                            <div className="flex flex-col gap-1.5">
-                              {aiCommanderOptions.length > 1 && (
-                                <GlassSelect
-                                  value={String(seat.aiCommanderId || 0)}
-                                  options={aiCommanderOptions}
-                                  onChange={(val) =>
-                                    onConfigureSeat(
-                                      idx,
-                                      SeatKind.AI,
-                                      seat.aiDifficulty,
-                                      seat.aiPresetKey,
-                                      Number(val)
-                                    )
-                                  }
-                                  accent="cyan"
-                                  size="xs"
-                                  title="AI Naval Commander"
-                                  className="w-full"
-                                />
-                              )}
-                              {(!seat.aiCommanderId || seat.aiCommanderId <= 0) && (
-                                <div className="grid grid-cols-2 gap-1.5">
-                                  <GlassSelect
-                                    value={String(seat.aiDifficulty)}
-                                    options={AI_DIFFICULTY_OPTIONS}
-                                    onChange={(val) =>
-                                      onConfigureSeat(
-                                        idx,
-                                        SeatKind.AI,
-                                        Number(val) as AIDifficulty,
-                                        seat.aiPresetKey,
-                                        0
-                                      )
-                                    }
-                                    accent="cyan"
-                                    size="xs"
-                                    title="AI Difficulty"
-                                    className="w-full"
-                                  />
-                                  <GlassSelect
-                                    value={seat.aiPresetKey}
-                                    options={aiPresetOptions}
-                                    onChange={(val) =>
-                                      onConfigureSeat(
-                                        idx,
-                                        SeatKind.AI,
-                                        seat.aiDifficulty,
-                                        val,
-                                        0
-                                      )
-                                    }
-                                    accent="amber"
-                                    size="xs"
-                                    align="right"
-                                    title="AI Fleet Preset"
-                                    className="w-full"
-                                  />
-                                </div>
-                              )}
-                            </div>
-                          )}
+                          {seat.kind === SeatKind.AI && (() => {
+                            const assignedCmd =
+                              seat.aiCommanderId > 0
+                                ? commanderById.get(seat.aiCommanderId) || null
+                                : null;
+
+                            return (
+                              <div className="flex flex-col gap-1.5">
+                                {assignedCmd ? (
+                                  <div className="p-2 rounded-lg bg-[#040814]/80 border border-cyan-400/30 flex items-center justify-between gap-2">
+                                    <div className="min-w-0">
+                                      <div className="text-[11px] font-display font-bold uppercase text-white truncate">
+                                        {assignedCmd.rankAbbr ? `${assignedCmd.rankAbbr} ` : ''}
+                                        {assignedCmd.name}
+                                      </div>
+                                      <div className="text-[9px] font-mono text-amber-300 truncate">
+                                        {assignedCmd.navyName || 'Unassigned Navy'}
+                                        {assignedCmd.planetName
+                                          ? ` · ${assignedCmd.planetName}`
+                                          : ''}
+                                      </div>
+                                    </div>
+                                    <div className="flex items-center gap-1 shrink-0">
+                                      <button
+                                        type="button"
+                                        onClick={() => setCommanderPickerSeatIdx(idx)}
+                                        className="px-2 py-1 rounded bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/45 text-cyan-200 text-[9px] font-mono font-bold uppercase cursor-pointer"
+                                      >
+                                        Swap
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          onConfigureSeat(
+                                            idx,
+                                            SeatKind.AI,
+                                            seat.aiDifficulty,
+                                            seat.aiPresetKey,
+                                            0
+                                          )
+                                        }
+                                        className="px-1.5 py-1 rounded bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-slate-400 text-[9px] font-mono uppercase cursor-pointer"
+                                        title="Use Generic AI Preset"
+                                      >
+                                        ✕
+                                      </button>
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <>
+                                    {enabledCommanders.length > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setCommanderPickerSeatIdx(idx)}
+                                        className="w-full py-1.5 px-2.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/45 text-amber-200 font-display text-[11px] font-bold uppercase tracking-wider cursor-pointer transition"
+                                      >
+                                        Choose AI Commander
+                                      </button>
+                                    )}
+                                    <div className="grid grid-cols-2 gap-1.5">
+                                      <GlassSelect
+                                        value={String(seat.aiDifficulty)}
+                                        options={AI_DIFFICULTY_OPTIONS}
+                                        onChange={(val) =>
+                                          onConfigureSeat(
+                                            idx,
+                                            SeatKind.AI,
+                                            Number(val) as AIDifficulty,
+                                            seat.aiPresetKey,
+                                            0
+                                          )
+                                        }
+                                        accent="cyan"
+                                        size="xs"
+                                        title="AI Difficulty"
+                                        className="w-full"
+                                      />
+                                      <GlassSelect
+                                        value={seat.aiPresetKey}
+                                        options={aiPresetOptions}
+                                        onChange={(val) =>
+                                          onConfigureSeat(
+                                            idx,
+                                            SeatKind.AI,
+                                            seat.aiDifficulty,
+                                            val,
+                                            0
+                                          )
+                                        }
+                                        accent="amber"
+                                        size="xs"
+                                        align="right"
+                                        title="AI Fleet Preset"
+                                        className="w-full"
+                                      />
+                                    </div>
+                                  </>
+                                )}
+                              </div>
+                            );
+                          })()}
 
                         </div>
                       )}
@@ -421,6 +481,113 @@ export const ArenaLobbyView: React.FC<ArenaLobbyViewProps> = ({
           </div>
         </div>
       </main>
+
+      {/* AI Naval Commander Picker Modal */}
+      {commanderPickerSeatIdx !== null &&
+        pickerSeat &&
+        createPortal(
+          <div
+            onClick={() => setCommanderPickerSeatIdx(null)}
+            className="fixed inset-0 z-50 bg-[#03060d]/82 backdrop-blur-md flex items-center justify-center p-4 select-none"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-3xl max-h-[82vh] glass-panel-elevated tactical-corners rounded-2xl flex flex-col overflow-hidden animate-menu-in"
+            >
+              <div className="shrink-0 px-5 py-3.5 bg-[#070b15]/92 border-b border-white/[0.08] flex items-center justify-between gap-3">
+                <div>
+                  <span className="text-[10px] font-mono uppercase tracking-[0.16em] text-amber-300 block">
+                    {SEAT_CORNERS[commanderPickerSeatIdx]} · Lore Naval Roster
+                  </span>
+                  <h3 className="font-display text-lg font-bold uppercase tracking-wider text-white">
+                    Select AI Naval Commander
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCommanderPickerSeatIdx(null)}
+                  aria-label="Close Commander Picker"
+                  className="p-1.5 rounded-lg bg-white/[0.05] hover:bg-rose-500/25 border border-white/10 text-slate-300 hover:text-rose-100 cursor-pointer transition"
+                >
+                  <IconClose size={14} />
+                </button>
+              </div>
+
+              <div className="flex-1 min-h-0 overflow-y-auto casino-scroll casino-scroll-panel p-5 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {enabledCommanders.map((cmd) => {
+                  const isSelected = pickerSeat.aiCommanderId === cmd.commanderId;
+                  const squadCount = (cmd.squads || []).filter((s) => s.units.length >= 2).length;
+                  const accent = cmd.navyAccentColor || '#38bdf8';
+
+                  return (
+                    <button
+                      key={cmd.commanderId}
+                      type="button"
+                      onClick={() => {
+                        onConfigureSeat(
+                          commanderPickerSeatIdx,
+                          SeatKind.AI,
+                          pickerSeat.aiDifficulty,
+                          pickerSeat.aiPresetKey,
+                          cmd.commanderId
+                        );
+                        setCommanderPickerSeatIdx(null);
+                      }}
+                      className={`text-left p-4 rounded-xl border transition flex flex-col justify-between gap-2.5 cursor-pointer ${
+                        isSelected
+                          ? 'bg-cyan-500/14 border-cyan-400 shadow-[0_0_24px_rgba(34,211,238,0.18)]'
+                          : 'bg-[#070c18]/85 border-white/[0.08] hover:border-amber-400/60'
+                      }`}
+                    >
+                      <div>
+                        <div className="flex items-center justify-between gap-2 mb-1">
+                          <span
+                            className="text-[10px] font-mono font-bold uppercase"
+                            style={{ color: accent }}
+                          >
+                            {cmd.rankTitle || 'Commander'}
+                          </span>
+                          {isSelected && (
+                            <span className="inline-flex items-center gap-1 text-[9px] font-mono font-bold text-cyan-300">
+                              <IconCheck size={11} /> ASSIGNED
+                            </span>
+                          )}
+                        </div>
+                        <div className="font-display text-base font-bold uppercase text-white">
+                          {cmd.rankAbbr ? `${cmd.rankAbbr} ` : ''}
+                          {cmd.name}
+                          {cmd.callsign ? (
+                            <span className="ml-1.5 text-xs font-mono text-amber-300">
+                              &ldquo;{cmd.callsign}&rdquo;
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className="text-[11px] font-mono text-slate-300 mt-0.5">
+                          {cmd.navyName || 'Independent Fleet'}
+                          {cmd.nationName ? ` · ${cmd.nationName}` : ''}
+                          {cmd.planetName ? ` (${cmd.planetName})` : ''}
+                        </div>
+                        {cmd.bio && (
+                          <p className="text-xs text-slate-400 mt-1.5 line-clamp-2 leading-relaxed">
+                            {cmd.bio}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="pt-2 border-t border-white/[0.07] flex items-center justify-between text-[10px] font-mono text-slate-400">
+                        <span>{squadCount} Docked Squads</span>
+                        <span className="text-cyan-300 uppercase">
+                          {cmd.deployProfile?.openingDoctrine || 'balanced'}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

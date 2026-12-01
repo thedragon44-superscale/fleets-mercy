@@ -281,6 +281,7 @@ export default function App() {
       <SpacePiratesArenaView
         player={player}
         onExitToMenu={() => setView('main-menu')}
+        onOpenMapBuilder={() => openMapBuilder('composer')}
       />
     );
   }

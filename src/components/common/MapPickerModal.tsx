@@ -12,7 +12,8 @@ import {
 } from './TacticalIcons';
 
 export interface MapPickerModalProps {
-  mode: 'sandbox' | 'tdm';
+  mode: 'sandbox' | 'tdm' | 'arena';
+  initialMapId?: number;
   subtitle?: string;
   backLabel?: string;
   onBack: () => void;
@@ -22,6 +23,7 @@ export interface MapPickerModalProps {
 
 export const MapPickerModal: React.FC<MapPickerModalProps> = ({
   mode,
+  initialMapId,
   subtitle,
   backLabel,
   onBack,
@@ -29,19 +31,27 @@ export const MapPickerModal: React.FC<MapPickerModalProps> = ({
   onOpenMapBuilder,
 }) => {
   const [maps, setMaps] = useState<MapDefinition[]>([]);
-  const [selectedMapId, setSelectedMapId] = useState<number | null>(null);
+  const [selectedMapId, setSelectedMapId] = useState<number | null>(
+    initialMapId && initialMapId > 0 ? initialMapId : null
+  );
   const [loading, setLoading] = useState<boolean>(true);
 
+  const isArena = mode === 'arena';
   const isTdm = mode === 'tdm';
-  const isCyanAccent = isTdm;
+  const isCyanAccent = isTdm || isArena;
+  const mapKindLabel = isArena ? 'Arena' : 'Theatre';
 
   const loadMaps = () => {
     setLoading(true);
-    fetchMaps('theatre')
+    fetchMaps(isArena ? 'arena' : 'theatre')
       .then((data) => {
         setMaps(data);
         if (data.length > 0) {
-          setSelectedMapId((prev) => (prev && data.some((m) => m.id === prev) ? prev : data[0].id));
+          setSelectedMapId((prev) => {
+            if (prev && data.some((m) => m.id === prev)) return prev;
+            if (initialMapId && data.some((m) => m.id === initialMapId)) return initialMapId;
+            return data[0].id;
+          });
         } else {
           setSelectedMapId(null);
         }
@@ -51,7 +61,7 @@ export const MapPickerModal: React.FC<MapPickerModalProps> = ({
 
   useEffect(() => {
     loadMaps();
-  }, []);
+  }, [isArena]);
 
   const selectedMap = maps.find((m) => m.id === selectedMapId) || null;
 
@@ -60,16 +70,26 @@ export const MapPickerModal: React.FC<MapPickerModalProps> = ({
       <MenuSpaceBackdrop accentTint={isCyanAccent ? 'cyan' : 'amber'} />
 
       <MenuHeader
-        title={isTdm ? '20v20 Team Deathmatch' : 'Unit Testing Sandbox'}
+        title={
+          isArena
+            ? "Space Pirate's Arena"
+            : isTdm
+            ? '20v20 Team Deathmatch'
+            : 'Unit Testing Sandbox'
+        }
         subtitle={
           subtitle ||
-          (isTdm
+          (isArena
+            ? 'Select Arena Map · Permanent Landmarks & Per-Map Floating Pools'
+            : isTdm
             ? 'Select Theatre Map · PostgreSQL Universal Maps'
             : 'Select Theatre Map · 60Hz Tactical Laboratory')
         }
         accent={isCyanAccent ? 'cyan' : 'amber'}
         icon={<IconMap size={18} />}
-        backLabel={backLabel || (isTdm ? 'Unit Selection' : 'Command Bridge')}
+        backLabel={
+          backLabel || (isArena ? 'Arena Lobby' : isTdm ? 'Unit Selection' : 'Command Bridge')
+        }
         onBack={onBack}
         rightSlot={
           <>
@@ -108,23 +128,24 @@ export const MapPickerModal: React.FC<MapPickerModalProps> = ({
                     isCyanAccent ? 'text-cyan-300' : 'text-amber-300'
                   }`}
                 >
-                  Operational Theatre Selection
+                  Operational {mapKindLabel} Selection
                 </div>
                 <h2 className="font-display text-2xl font-bold uppercase tracking-[0.08em] text-white leading-none">
-                  Choose Theatre Sector
+                  Choose {mapKindLabel} Sector
                 </h2>
                 <p className="text-xs text-slate-400 mt-1.5">
-                  Select a saved Theatre map from PostgreSQL to hydrate the live 60Hz environment.
+                  Select a saved {mapKindLabel} map from PostgreSQL to hydrate the live 60Hz environment.
                 </p>
               </div>
               <span className="px-2.5 py-1 rounded-lg glass-recessed text-[11px] font-mono text-slate-300">
-                {maps.length} Theatre{maps.length === 1 ? '' : 's'} Available
+                {maps.length} {mapKindLabel}
+                {maps.length === 1 ? '' : 's'} Available
               </span>
             </div>
 
             {loading ? (
               <div className="py-16 text-center text-xs font-mono text-slate-400">
-                Loading saved Theatre maps from PostgreSQL...
+                Loading saved {mapKindLabel} maps from PostgreSQL...
               </div>
             ) : maps.length === 0 ? (
               <div className="py-12 px-6 rounded-xl glass-recessed border border-dashed border-white/15 text-center flex flex-col items-center gap-3">
@@ -132,13 +153,19 @@ export const MapPickerModal: React.FC<MapPickerModalProps> = ({
                   <IconOrbit size={22} />
                 </div>
                 <div className="font-display text-lg font-bold uppercase tracking-wider text-amber-300">
-                  No Saved Theatre Maps Available
+                  No Saved {mapKindLabel} Maps Available
                 </div>
                 <p className="text-xs text-slate-400 max-w-md leading-relaxed">
                   Maps are 100% data-driven — create and save at least one{' '}
-                  <span className="text-cyan-300 font-semibold">Theatre</span> map in the{' '}
+                  <span className="text-cyan-300 font-semibold">{mapKindLabel}</span> map in the{' '}
                   <span className="text-sky-300 font-semibold">Universal Map Builder</span> before
-                  launching {isTdm ? '20v20 Team Deathmatch' : 'Unit Testing Sandbox'}.
+                  launching{' '}
+                  {isArena
+                    ? "Space Pirate's Arena"
+                    : isTdm
+                    ? '20v20 Team Deathmatch'
+                    : 'Unit Testing Sandbox'}
+                  .
                 </p>
                 <button
                   type="button"
@@ -179,7 +206,7 @@ export const MapPickerModal: React.FC<MapPickerModalProps> = ({
                                 : 'bg-amber-500/15 text-amber-300 border border-amber-400/30'
                             }`}
                           >
-                            THEATRE #{m.id}
+                            {isArena ? 'ARENA' : 'THEATRE'} #{m.id}
                           </span>
                           <span className="text-slate-400">{dims}</span>
                         </div>
@@ -255,7 +282,9 @@ export const MapPickerModal: React.FC<MapPickerModalProps> = ({
                   </strong>
                 </span>
               ) : (
-                <span className="text-amber-300 font-semibold">CREATE A THEATRE MAP TO CONTINUE</span>
+                <span className="text-amber-300 font-semibold">
+                  CREATE AN {mapKindLabel.toUpperCase()} MAP TO CONTINUE
+                </span>
               )}
             </div>
 
@@ -272,7 +301,11 @@ export const MapPickerModal: React.FC<MapPickerModalProps> = ({
               }`}
             >
               <span>
-                {isTdm ? 'Deploy 20v20 Skirmish Match' : 'Launch Unit Testing Sandbox'}
+                {isArena
+                  ? 'Select Arena Map'
+                  : isTdm
+                  ? 'Deploy 20v20 Skirmish Match'
+                  : 'Launch Unit Testing Sandbox'}
               </span>
               <IconArrowRight size={15} />
             </button>

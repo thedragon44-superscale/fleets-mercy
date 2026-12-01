@@ -14,6 +14,7 @@ import {
 } from '../../services/spaService';
 import { PlayerSession } from '../../services/walletService';
 import { ArenaDeployDeck } from './ArenaDeployDeck';
+import { MapPickerModal } from '../common/MapPickerModal';
 import { ArenaLobbyView } from './ArenaLobbyView';
 import { ArenaSeatsHUD } from './ArenaSeatsHUD';
 import { ARENA_SEAT_COLORS, ArenaViewport } from './ArenaViewport';
@@ -21,16 +22,19 @@ import { ARENA_SEAT_COLORS, ArenaViewport } from './ArenaViewport';
 export interface SpacePiratesArenaViewProps {
   player: PlayerSession;
   onExitToMenu: () => void;
+  onOpenMapBuilder?: () => void;
 }
 
 export const SpacePiratesArenaView: React.FC<SpacePiratesArenaViewProps> = ({
   player,
   onExitToMenu,
+  onOpenMapBuilder,
 }) => {
   const [config, setConfig] = useState<SPAConfigSnapshot | null>(null);
   const [loadouts, setLoadouts] = useState<SPAPlayerLoadout[]>([]);
   const [arenaMaps, setArenaMaps] = useState<MapDefinition[]>([]);
   const [loreAI, setLoreAI] = useState<LoreAISnapshot | null>(null);
+  const [mapPickerOpen, setMapPickerOpen] = useState<boolean>(false);
   const [selectedLoadoutSlot, setSelectedLoadoutSlot] = useState<number>(1);
   const [error, setError] = useState<string | null>(null);
 
@@ -133,41 +137,62 @@ export const SpacePiratesArenaView: React.FC<SpacePiratesArenaViewProps> = ({
 
   if (hud.phase === MatchPhase.Lobby) {
     return (
-      <ArenaLobbyView
-        playerId={player.id}
-        config={config}
-        loadouts={loadouts}
-        arenaMaps={arenaMaps}
-        loreAI={loreAI}
-        selectedLoadoutSlot={selectedLoadoutSlot}
-        onSelectLoadoutSlot={(slot) => {
-          setSelectedLoadoutSlot(slot);
-          selectLoadout(slot);
-        }}
-        onLoadoutSaved={(saved) => {
-          setLoadouts((prev) => {
-            const next = prev.filter((l) => l.slotIndex !== saved.slotIndex);
-            return [...next, saved].sort((a, b) => a.slotIndex - b.slotIndex);
-          });
-          setSelectedLoadoutSlot(saved.slotIndex);
-          selectLoadout(saved.slotIndex);
-        }}
-        roomId={roomId}
-        matchMode={matchMode}
-        status={status}
-        hud={hud}
-        mySeat={mySeat}
-        isHost={isHost}
-        onJoinSeat={(idx) => joinSeat(player.id, idx, selectedLoadoutSlot)}
-        onLeaveSeat={leaveSeat}
-        onConfigureSeat={configureSeat}
-        onSetMap={setMap}
-        onStartMatch={startMatch}
-        onExitToMenu={() => {
-          leaveSeat();
-          onExitToMenu();
-        }}
-      />
+      <>
+        <ArenaLobbyView
+          playerId={player.id}
+          config={config}
+          loadouts={loadouts}
+          arenaMaps={arenaMaps}
+          loreAI={loreAI}
+          selectedLoadoutSlot={selectedLoadoutSlot}
+          onSelectLoadoutSlot={(slot) => {
+            setSelectedLoadoutSlot(slot);
+            selectLoadout(slot);
+          }}
+          onLoadoutSaved={(saved) => {
+            setLoadouts((prev) => {
+              const next = prev.filter((l) => l.slotIndex !== saved.slotIndex);
+              return [...next, saved].sort((a, b) => a.slotIndex - b.slotIndex);
+            });
+            setSelectedLoadoutSlot(saved.slotIndex);
+            selectLoadout(saved.slotIndex);
+          }}
+          roomId={roomId}
+          matchMode={matchMode}
+          status={status}
+          hud={hud}
+          mySeat={mySeat}
+          isHost={isHost}
+          onJoinSeat={(idx) => joinSeat(player.id, idx, selectedLoadoutSlot)}
+          onLeaveSeat={leaveSeat}
+          onConfigureSeat={configureSeat}
+          onSetMap={setMap}
+          onOpenMapPicker={() => setMapPickerOpen(true)}
+          onStartMatch={startMatch}
+          onExitToMenu={() => {
+            leaveSeat();
+            onExitToMenu();
+          }}
+        />
+
+        {mapPickerOpen && (
+          <MapPickerModal
+            mode="arena"
+            initialMapId={hud.mapId}
+            subtitle={`Room: ${roomId} · ${matchMode.toUpperCase()} Arena`}
+            backLabel="Arena Lobby"
+            onBack={() => setMapPickerOpen(false)}
+            onLaunch={(pickedMapId) => {
+              setMap(pickedMapId);
+              setMapPickerOpen(false);
+            }}
+            onOpenMapBuilder={() => {
+              setMapPickerOpen(false);
+              onOpenMapBuilder?.();
+            }}
+          />
+        )}
+      </>
     );
   }
 
