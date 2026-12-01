@@ -6,13 +6,18 @@ export interface HydratedMapPlacement extends MapEnvPlacement {
   blueprint?: EnvBlueprint;
 }
 
+export type MapType = 'arena' | 'theatre';
+
 export interface MapDefinition {
   id: number;
   mapKey: string;
   name: string;
   description: string;
+  mapType: MapType;
   width: number;
   height: number;
+  maxFloatingObjects?: number;
+  floatSpawnIntervalSec?: number;
   placementCount?: number;
   updatedAt?: string;
   placements?: HydratedMapPlacement[];
@@ -22,8 +27,11 @@ export interface SaveUniversalMapPayload {
   id?: number | null;
   name: string;
   description: string;
+  mapType: MapType;
   width: number;
   height: number;
+  maxFloatingObjects?: number;
+  floatSpawnIntervalSec?: number;
   placements: MapEnvPlacement[];
 }
 
@@ -36,9 +44,10 @@ async function readErr(res: Response, fallback: string): Promise<string> {
   }
 }
 
-export async function fetchMaps(): Promise<MapDefinition[]> {
+export async function fetchMaps(mapType?: MapType): Promise<MapDefinition[]> {
   try {
-    const response = await fetch(`${API_BASE_URL}/api/maps`);
+    const qs = mapType ? `?mapType=${encodeURIComponent(mapType)}` : '';
+    const response = await fetch(`${API_BASE_URL}/api/maps${qs}`);
     if (!response.ok) throw new Error('Failed to fetch maps');
     const data = await response.json();
     return Array.isArray(data) ? (data as MapDefinition[]) : [];

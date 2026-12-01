@@ -112,15 +112,15 @@ export const ArenaSeatsHUD: React.FC<ArenaSeatsHUDProps> = ({
               </div>
             ) : (
               <div className="flex flex-col gap-1.5">
-                {/* Resource Goal Bar */}
+                {/* Capital Goal Bar */}
                 <div>
                   <div className="flex items-center justify-between text-[10px] font-mono mb-0.5">
                     <span className="text-amber-300 font-bold">
-                      {seat.resourceCurrent.toLocaleString()} / {seat.resourceMax.toLocaleString()} RES
+                      ${seat.resourceCurrent.toLocaleString()} / ${seat.resourceMax.toLocaleString()}
                     </span>
                     {seat.inTransitCargo > 0 && (
                       <span className="text-emerald-300 font-semibold">
-                        +{seat.inTransitCargo} in transit
+                        +${seat.inTransitCargo.toLocaleString()} in transit
                       </span>
                     )}
                   </div>

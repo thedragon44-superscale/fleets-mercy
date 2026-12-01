@@ -54,6 +54,19 @@ func NewWorldState(arenaW, arenaH float64, targetClusterCount int, resources map
 	}
 }
 
+// NewWorldStateForArenaMap builds a two-layer Arena world for mapID:
+// permanent authored landmarks (map_env_placements) + strict per-map floating pool (map_env_spawn_pool).
+func NewWorldStateForArenaMap(mapID int, fallbackW, fallbackH float64, resources map[string]models.SPAResource) *WorldState {
+	envWorld := envphysics.NewArenaMapWorld(mapID, fallbackW, fallbackH, resources)
+	return &WorldState{
+		ArenaWidth:  envWorld.ArenaWidth,
+		ArenaHeight: envWorld.ArenaHeight,
+		Env:         envWorld,
+		CryoClouds:  make([]*CryoCloud, 0, 16),
+		CargoDrops:  make([]*CargoDrop, 0, 24),
+	}
+}
+
 // Step advances drifting celestial objects, decays Cryo clouds, and expires unclaimed CargoDrops.
 func (w *WorldState) Step() map[uint32]bool {
 	var detached map[uint32]bool

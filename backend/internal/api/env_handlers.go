@@ -251,7 +251,12 @@ func UniversalMapsHandler(w http.ResponseWriter, r *http.Request) {
 
 	switch r.Method {
 	case "GET":
-		list, err := db.ListUniversalMaps()
+		mapType := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mapType")))
+		if mapType != "" && mapType != "arena" && mapType != "theatre" {
+			http.Error(w, "Invalid mapType (must be 'arena' or 'theatre')", http.StatusBadRequest)
+			return
+		}
+		list, err := db.ListUniversalMaps(mapType)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -268,6 +273,14 @@ func UniversalMapsHandler(w http.ResponseWriter, r *http.Request) {
 		req.Name = strings.TrimSpace(req.Name)
 		if req.Name == "" {
 			http.Error(w, "Map name is required", http.StatusBadRequest)
+			return
+		}
+		req.MapType = strings.ToLower(strings.TrimSpace(req.MapType))
+		if req.MapType == "" {
+			req.MapType = "theatre"
+		}
+		if req.MapType != "arena" && req.MapType != "theatre" {
+			http.Error(w, "Invalid mapType (must be 'arena' or 'theatre')", http.StatusBadRequest)
 			return
 		}
 		saved, err := db.SaveUniversalMap(req)
@@ -328,4 +341,104 @@ func UniversalMapDetailHandler(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(detail)
+}
+
+// MapEnvSpawnPoolHandler serves GET / POST / DELETE /api/admin/arena/sp/map-pool
+// for per-map floating environment spawn pools (map_env_spawn_pool).
+func MapEnvSpawnPoolHandler(w http.ResponseWriter, r *http.Request) {
+	enableCasinoCORS(w)
+	if r.Method == "OPTIONS" {
+		return
+	}
+
+	switch r.Method {
+	case "GET":
+		mapID, err := strconv.Atoi(r.URL.Query().Get("mapId"))
+		if err != nil || mapID <= 0 {
+			http.Error(w, "Missing or invalid mapId", http.StatusBadRequest)
+			return
+		}
+		list, err := db.GetMapEnvSpawnPool(mapID)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(list)
+
+	case "POST":
+		var req models.MapEnvSpawnPoolEntry
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "Invalid JSON payload", http.StatusBadRequest)
+			return
+		}
+		if req.MapID <= 0 {
+			http.Error(w, "mapId is required", http.StatusBadRequest)
+			return
+		}
+		if req.BlueprintID <= 0 {
+			http.Error(w, "blueprintId is required", http.StatusBadRequest)
+			return
+		}
+		id, err := db.UpsertMapEnvSpawnPoolEntry(&req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"success": true,
+			"poolId":  id,
+		})
+
+	case "DELETE":
+		poolID, err := strconv.Atoi(r.URL.Query().Get("id"))
+		if err != nil || poolID <= 0 {
+			http.Error(w, "Missing or invalid id", http.StatusBadRequest)
+			return
+		}
+		if err := db.DeleteMapEnvSpawnPoolEntry(poolID); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]bool{"success": true})
+
+	default:
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+// UpdateMapFloatingSettingsHandler serves POST /api/admin/arena/sp/map-floating
+// to configure per-map max_floating_objects and float_spawn_interval_sec.
+func UpdateMapFloatingSettingsHandler(w http.ResponseWriter, r *http.Request) {
+	enableCasinoCORS(w)
+	if r.Method == "OPTIONS" {
+		return
+	}
+	if r.Method != "POST" {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req models.UpdateMapFloatingSettingsRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "Invalid JSON payload", http.StatusBadRequest)
+		return
+	}
+	if req.MapID <= 0 {
+		http.Error(w, "mapId is required", http.StatusBadRequest)
+		return
+	}
+
+	if err := db.UpdateMapFloatingSettings(req.MapID, req.MaxFloatingObjects, req.FloatSpawnIntervalSec); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if OnMapUpdated != nil {
+		OnMapUpdated(req.MapID)
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]bool{"success": true})
 }

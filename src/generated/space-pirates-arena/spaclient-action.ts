@@ -74,8 +74,18 @@ compId():number {
   return offset ? this.bb!.readUint8(this.bb_pos + offset) : 0;
 }
 
+mapId():number {
+  const offset = this.bb!.__offset(this.bb_pos, 22);
+  return offset ? this.bb!.readInt32(this.bb_pos + offset) : 0;
+}
+
+aiCommanderId():number {
+  const offset = this.bb!.__offset(this.bb_pos, 24);
+  return offset ? this.bb!.readInt32(this.bb_pos + offset) : 0;
+}
+
 static startSPAClientAction(builder:flatbuffers.Builder) {
-  builder.startObject(9);
+  builder.startObject(11);
 }
 
 static addAction(builder:flatbuffers.Builder, action:ClientActionType) {
@@ -114,12 +124,20 @@ static addCompId(builder:flatbuffers.Builder, compId:number) {
   builder.addFieldInt8(8, compId, 0);
 }
 
+static addMapId(builder:flatbuffers.Builder, mapId:number) {
+  builder.addFieldInt32(9, mapId, 0);
+}
+
+static addAiCommanderId(builder:flatbuffers.Builder, aiCommanderId:number) {
+  builder.addFieldInt32(10, aiCommanderId, 0);
+}
+
 static endSPAClientAction(builder:flatbuffers.Builder):flatbuffers.Offset {
   const offset = builder.endObject();
   return offset;
 }
 
-static createSPAClientAction(builder:flatbuffers.Builder, action:ClientActionType, playerId:number, seatIndex:number, seatKind:SeatKind, aiDifficulty:AIDifficulty, aiPresetKeyOffset:flatbuffers.Offset, loadoutSlot:number, unitTypeOffset:flatbuffers.Offset, compId:number):flatbuffers.Offset {
+static createSPAClientAction(builder:flatbuffers.Builder, action:ClientActionType, playerId:number, seatIndex:number, seatKind:SeatKind, aiDifficulty:AIDifficulty, aiPresetKeyOffset:flatbuffers.Offset, loadoutSlot:number, unitTypeOffset:flatbuffers.Offset, compId:number, mapId:number, aiCommanderId:number):flatbuffers.Offset {
   SPAClientAction.startSPAClientAction(builder);
   SPAClientAction.addAction(builder, action);
   SPAClientAction.addPlayerId(builder, playerId);
@@ -130,6 +148,8 @@ static createSPAClientAction(builder:flatbuffers.Builder, action:ClientActionTyp
   SPAClientAction.addLoadoutSlot(builder, loadoutSlot);
   SPAClientAction.addUnitType(builder, unitTypeOffset);
   SPAClientAction.addCompId(builder, compId);
+  SPAClientAction.addMapId(builder, mapId);
+  SPAClientAction.addAiCommanderId(builder, aiCommanderId);
   return SPAClientAction.endSPAClientAction(builder);
 }
 }

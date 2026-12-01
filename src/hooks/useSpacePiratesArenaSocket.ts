@@ -18,6 +18,7 @@ import {
   encodeSPALeaveSeat,
   encodeSPAResetMatch,
   encodeSPASelectLoadout,
+  encodeSPASetMap,
   encodeSPAStartMatch,
 } from '../parsers/spacePiratesArenaCodec';
 
@@ -36,6 +37,8 @@ export interface SPAHudState {
   arenaHeight: number;
   maxResourceMeter: number;
   maxActiveUnitsPerSeat: number;
+  mapId: number;
+  matchTimeRemainingSec: number;
   seats: SPASeatSnapshot[];
 }
 
@@ -52,6 +55,8 @@ const INITIAL_HUD: SPAHudState = {
   arenaHeight: 1600,
   maxResourceMeter: 5000,
   maxActiveUnitsPerSeat: 40,
+  mapId: 0,
+  matchTimeRemainingSec: -1,
   seats: [],
 };
 
@@ -69,6 +74,8 @@ function seatsChangedSignificantly(
       a.playerId !== b.playerId ||
       a.aiDifficulty !== b.aiDifficulty ||
       a.aiPresetKey !== b.aiPresetKey ||
+      a.aiCommanderId !== b.aiCommanderId ||
+      a.username !== b.username ||
       a.loadoutSlot !== b.loadoutSlot ||
       a.resourceCurrent !== b.resourceCurrent ||
       a.inTransitCargo !== b.inTransitCargo ||
@@ -96,8 +103,10 @@ export interface UseSpacePiratesArenaSocketResult {
     seatIndex: number,
     seatKind: SeatKind,
     aiDifficulty?: AIDifficulty,
-    aiPresetKey?: string
+    aiPresetKey?: string,
+    aiCommanderId?: number
   ) => void;
+  setMap: (mapId: number) => void;
   selectLoadout: (loadoutSlot: number) => void;
   startMatch: () => void;
   resetMatch: () => void;
@@ -137,7 +146,9 @@ export function useSpacePiratesArenaSocket(
       const urgentChange =
         prev.phase !== decoded.phase ||
         prev.winnerSeatIndex !== decoded.winnerSeatIndex ||
+        prev.mapId !== decoded.mapId ||
         Math.ceil(prev.countdownTicks / 60) !== Math.ceil(decoded.countdownTicks / 60) ||
+        Math.ceil(prev.matchTimeRemainingSec) !== Math.ceil(decoded.matchTimeRemainingSec) ||
         seatsChangedSignificantly(prev.seats, decoded.seats);
 
       if (!force && !urgentChange && now - lastHudSyncMsRef.current < 150) {
@@ -159,6 +170,8 @@ export function useSpacePiratesArenaSocket(
         arenaHeight: decoded.arenaHeight,
         maxResourceMeter: decoded.maxResourceMeter,
         maxActiveUnitsPerSeat: decoded.maxActiveUnitsPerSeat,
+        mapId: decoded.mapId,
+        matchTimeRemainingSec: decoded.matchTimeRemainingSec,
         seats: decoded.seats,
       };
       lastHudSyncMsRef.current = now;
@@ -182,6 +195,8 @@ export function useSpacePiratesArenaSocket(
     const urgentChange =
       prev.phase !== decoded.phase ||
       prev.winnerSeatIndex !== decoded.winnerSeatIndex ||
+      prev.mapId !== decoded.mapId ||
+      Math.ceil(prev.matchTimeRemainingSec) !== Math.ceil(decoded.matchTimeRemainingSec) ||
       seatsChangedSignificantly(prev.seats, decoded.seats);
 
     if (urgentChange) {
@@ -324,9 +339,19 @@ export function useSpacePiratesArenaSocket(
       seatIndex: number,
       seatKind: SeatKind,
       aiDifficulty: AIDifficulty = AIDifficulty.Tactician,
-      aiPresetKey = ''
+      aiPresetKey = '',
+      aiCommanderId = 0
     ) => {
-      sendBinary(encodeSPAConfigureSeat(seatIndex, seatKind, aiDifficulty, aiPresetKey));
+      sendBinary(
+        encodeSPAConfigureSeat(seatIndex, seatKind, aiDifficulty, aiPresetKey, aiCommanderId)
+      );
+    },
+    [sendBinary]
+  );
+
+  const setMap = useCallback(
+    (mapId: number) => {
+      sendBinary(encodeSPASetMap(mapId));
     },
     [sendBinary]
   );
@@ -386,6 +411,7 @@ export function useSpacePiratesArenaSocket(
     joinSeat,
     leaveSeat,
     configureSeat,
+    setMap,
     selectLoadout,
     startMatch,
     resetMatch,

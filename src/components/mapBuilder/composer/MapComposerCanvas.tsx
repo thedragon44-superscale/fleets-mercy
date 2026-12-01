@@ -1,17 +1,19 @@
 // src/components/mapBuilder/composer/MapComposerCanvas.tsx
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { EnvBlueprint } from '../../../services/envService';
+import { MapType } from '../../../services/mapService';
 import {
   RenderableEnvObject,
   blueprintToRenderableEnvObject,
   drawEnvLayer,
 } from '../../../utils/envRenderer';
 import { IconLayers, IconMap, IconPlus, IconSliders } from '../../common/TacticalIcons';
-import { EditorPlacement } from './composerTypes';
+import { EditorPlacement, MAP_TYPE_META } from './composerTypes';
 
 export interface MapComposerCanvasProps {
   hasActiveMap: boolean;
   editingMapId: number | null;
+  mapType: MapType;
   mapName: string;
   arenaW: number;
   arenaH: number;
@@ -44,6 +46,7 @@ const MAX_ZOOM = 6.0;
 export const MapComposerCanvas: React.FC<MapComposerCanvasProps> = ({
   hasActiveMap,
   editingMapId,
+  mapType,
   mapName,
   arenaW,
   arenaH,
@@ -342,9 +345,40 @@ export const MapComposerCanvas: React.FC<MapComposerCanvasProps> = ({
         ctx.stroke();
 
         // Arena Boundary
-        ctx.strokeStyle = 'rgba(56,189,248,0.48)';
+        ctx.strokeStyle =
+          mapType === 'arena' ? 'rgba(251,191,36,0.55)' : 'rgba(56,189,248,0.48)';
         ctx.lineWidth = 2 / scale;
         ctx.strokeRect(0, 0, arenaW, arenaH);
+
+        // 4-Corner Base / Bay Safe-Zone Guides for Arena Maps
+        if (mapType === 'arena') {
+          const inset = Math.min(140, arenaW * 0.12, arenaH * 0.16);
+          const safeR = 135;
+          const corners = [
+            { x: inset, y: inset, label: 'NW · SEAT 1', color: '#38bdf8' },
+            { x: arenaW - inset, y: inset, label: 'NE · SEAT 2', color: '#34d399' },
+            { x: inset, y: arenaH - inset, label: 'SW · SEAT 3', color: '#fbbf24' },
+            { x: arenaW - inset, y: arenaH - inset, label: 'SE · SEAT 4', color: '#fb7185' },
+          ];
+          for (const c of corners) {
+            ctx.save();
+            ctx.fillStyle = `${c.color}12`;
+            ctx.strokeStyle = `${c.color}66`;
+            ctx.lineWidth = 1.5 / scale;
+            ctx.setLineDash([6 / scale, 5 / scale]);
+            ctx.beginPath();
+            ctx.arc(c.x, c.y, safeR, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+            ctx.setLineDash([]);
+
+            ctx.fillStyle = `${c.color}cc`;
+            ctx.font = `700 ${11 / scale}px ui-monospace, monospace`;
+            ctx.textAlign = 'center';
+            ctx.fillText(c.label, c.x, c.y + 4 / scale);
+            ctx.restore();
+          }
+        }
 
         // Resolve preview world coordinates (including parent-child orbital moons)
         const keyToId = new Map<string, number>();
@@ -482,6 +516,7 @@ export const MapComposerCanvas: React.FC<MapComposerCanvasProps> = ({
     };
   }, [
     hasActiveMap,
+    mapType,
     canvasSize,
     arenaW,
     arenaH,
@@ -526,6 +561,12 @@ export const MapComposerCanvas: React.FC<MapComposerCanvasProps> = ({
               <div className="flex items-center gap-2 min-w-0">
                 <span className="font-display text-sm font-bold text-white truncate max-w-[200px]">
                   {mapName || 'Untitled Sector'}
+                </span>
+                <span
+                  className="px-1.5 py-0.5 rounded bg-[#040814]/90 border border-white/10 text-[9px] font-bold uppercase shrink-0"
+                  style={{ color: MAP_TYPE_META[mapType].accent }}
+                >
+                  {MAP_TYPE_META[mapType].short}
                 </span>
                 <span className="px-1.5 py-0.5 rounded bg-[#040814]/90 border border-white/10 text-[9px] font-bold text-cyan-300 shrink-0">
                   {editingMapId ? `#${editingMapId}` : 'DRAFT'}

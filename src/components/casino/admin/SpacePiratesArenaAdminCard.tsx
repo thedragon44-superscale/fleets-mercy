@@ -7,6 +7,7 @@ import {
   SPAAdminConfigResponse,
   SPAResource,
   SPARuleset,
+  SPATiebreakerMode,
   adminUpdateSPAResource,
   adminUpdateSPARuleset,
 } from '../../../services/spaService';
@@ -15,15 +16,17 @@ import {
   IconBook,
   IconChevronDown,
   IconClose,
+  IconCrown,
   IconLayers,
   IconShield,
   IconSliders,
 } from '../../common/TacticalIcons';
-import { SpawnPoolManagerPanel } from '../SpawnPoolManagerPanel';
 import {
   formatUnitClassName,
   getUnitSpriteUrl,
 } from '../spacePirates/SpacePiratesRulesModal';
+import { SpacePiratesArenaLoreAIEditor } from './SpacePiratesArenaLoreAIEditor';
+import { SpacePiratesArenaMapPoolPanel } from './SpacePiratesArenaMapPoolPanel';
 import { SpacePiratesArenaRulesModal } from './SpacePiratesArenaRulesModal';
 import { SpacePiratesArenaUnitsEditor } from './SpacePiratesArenaUnitsEditor';
 
@@ -33,7 +36,19 @@ export interface SpacePiratesArenaAdminCardProps {
   onRefreshConfig: () => Promise<void>;
 }
 
-type ActiveModal = null | 'rules-economy' | 'spawn-pool' | 'arena-units' | 'rules-preview';
+type ActiveModal =
+  | null
+  | 'rules-economy'
+  | 'spawn-pool'
+  | 'arena-units'
+  | 'lore-ai'
+  | 'rules-preview';
+
+const TIEBREAKER_OPTIONS: GlassSelectOption[] = [
+  { value: 'highest_capital', label: 'Highest Capital ($)', dotColor: '#34d399' },
+  { value: 'highest_base_hp', label: 'Highest Base HP', dotColor: '#38bdf8' },
+  { value: 'sudden_death', label: 'Sudden Death', dotColor: '#fb7185' },
+];
 
 export const SpacePiratesArenaAdminCard: React.FC<SpacePiratesArenaAdminCardProps> = ({
   adminConfig,
@@ -177,9 +192,10 @@ export const SpacePiratesArenaAdminCard: React.FC<SpacePiratesArenaAdminCardProp
     'h-7 px-1.5 rounded-md bg-[#040814]/90 border border-white/10 focus:border-cyan-400/60 focus:outline-none text-slate-100 font-mono text-[11px]';
 
   const modalTitleMap: Record<Exclude<ActiveModal, null | 'rules-preview'>, string> = {
-    'rules-economy': "Space Pirate's Arena — Ruleset & Resource Tiers",
-    'spawn-pool': "Space Pirate's Arena — Map Object Spawn Pool",
+    'rules-economy': "Space Pirate's Arena — Ruleset & Dollar Resource Tiers",
+    'spawn-pool': "Space Pirate's Arena — Per-Map Floating Spawn Pools",
     'arena-units': "Space Pirate's Arena — Unit Roster & AI Protocols",
+    'lore-ai': "Space Pirate's Arena — Canon Lore & AI Naval Commanders",
   };
 
   const cardSprite = getUnitSpriteUrl('battalion_command_ship');
@@ -267,17 +283,27 @@ export const SpacePiratesArenaAdminCard: React.FC<SpacePiratesArenaAdminCardProp
             type="button"
             disabled={loading && !adminConfig}
             onClick={() => setActiveModal('arena-units')}
-            className="col-span-2 h-9 px-2 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-400/35 text-[11px] font-display font-bold uppercase tracking-wider text-cyan-200 inline-flex items-center justify-center gap-1.5 cursor-pointer transition"
+            className="h-9 px-2 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-400/35 text-[11px] font-display font-bold uppercase tracking-wider text-cyan-200 inline-flex items-center justify-center gap-1.5 cursor-pointer transition"
           >
             <IconShield size={11} className="text-cyan-300 shrink-0" />
-            <span className="truncate">Arena Units ({enabledUnitCount} Active)</span>
+            <span className="truncate">Units ({enabledUnitCount})</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={loading && !adminConfig}
+            onClick={() => setActiveModal('lore-ai')}
+            className="h-9 px-2 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 border border-amber-400/35 text-[11px] font-display font-bold uppercase tracking-wider text-amber-200 inline-flex items-center justify-center gap-1.5 cursor-pointer transition"
+          >
+            <IconCrown size={11} className="text-amber-300 shrink-0" />
+            <span className="truncate">Lore &amp; AI</span>
           </button>
         </div>
 
         {/* Footer */}
         <div className="relative z-10 flex items-center justify-between text-[9px] font-mono text-slate-500 border-t border-white/[0.07] pt-1.5">
           <span>
-            Goal {(adminConfig?.ruleset?.maxResourceMeter || 5000).toLocaleString()} RES
+            Goal ${(adminConfig?.ruleset?.maxResourceMeter || 5000).toLocaleString()}
           </span>
           <span>Cap {adminConfig?.ruleset?.maxActiveUnitsPerSeat || 40} ships</span>
         </div>
@@ -347,9 +373,10 @@ export const SpacePiratesArenaAdminCard: React.FC<SpacePiratesArenaAdminCardProp
                       </div>
 
                       {rulesetDraft && (
+                        <div className="flex flex-col gap-2.5">
                         <div className="flex flex-wrap items-end gap-2 text-[9px]">
                           <label className="flex flex-col gap-0.5">
-                            <span className="font-mono uppercase text-cyan-300">Start RES</span>
+                            <span className="font-mono uppercase text-cyan-300">Start ($)</span>
                             <input
                               type="number"
                               min="50"
@@ -369,7 +396,7 @@ export const SpacePiratesArenaAdminCard: React.FC<SpacePiratesArenaAdminCardProp
                           </label>
 
                           <label className="flex flex-col gap-0.5">
-                            <span className="font-mono uppercase text-emerald-300">Goal RES</span>
+                            <span className="font-mono uppercase text-emerald-300">Goal ($)</span>
                             <input
                               type="number"
                               min="500"
@@ -555,6 +582,210 @@ export const SpacePiratesArenaAdminCard: React.FC<SpacePiratesArenaAdminCardProp
                             />
                           </label>
                         </div>
+
+                        {/* Beta Conditions, Match Timer & Dollar Economy Levers */}
+                        <div className="flex flex-wrap items-end gap-2 pt-2 border-t border-white/[0.06] text-[9px]">
+                          <label className="flex flex-col gap-0.5">
+                            <span className="font-mono uppercase text-amber-300">Time Limit (s)</span>
+                            <input
+                              type="number"
+                              min="0"
+                              step="30"
+                              value={rulesetDraft.matchTimeLimitSec}
+                              onChange={(e) =>
+                                setRulesetDraft({
+                                  ...rulesetDraft,
+                                  matchTimeLimitSec: Math.max(
+                                    0,
+                                    Math.floor(Number(e.target.value) || 0)
+                                  ),
+                                })
+                              }
+                              title="0 = No time limit"
+                              className={`${numCls} w-20 text-amber-300`}
+                            />
+                          </label>
+
+                          <div className="flex flex-col gap-0.5">
+                            <span className="font-mono uppercase text-slate-400">Tiebreaker</span>
+                            <GlassSelect
+                              value={rulesetDraft.tiebreakerMode || 'highest_capital'}
+                              options={TIEBREAKER_OPTIONS}
+                              onChange={(val) =>
+                                setRulesetDraft({
+                                  ...rulesetDraft,
+                                  tiebreakerMode: val as SPATiebreakerMode,
+                                })
+                              }
+                              accent="amber"
+                              size="sm"
+                              className="w-40"
+                            />
+                          </div>
+
+                          <label className="flex flex-col gap-0.5">
+                            <span className="font-mono uppercase text-emerald-300">Passive $/s</span>
+                            <input
+                              type="number"
+                              min="0"
+                              step="1"
+                              value={rulesetDraft.passiveCapitalPerSec}
+                              onChange={(e) =>
+                                setRulesetDraft({
+                                  ...rulesetDraft,
+                                  passiveCapitalPerSec: Math.max(
+                                    0,
+                                    Math.floor(Number(e.target.value) || 0)
+                                  ),
+                                })
+                              }
+                              className={`${numCls} w-18 text-emerald-300`}
+                            />
+                          </label>
+
+                          <label className="flex flex-col gap-0.5">
+                            <span className="font-mono uppercase text-slate-400">Cargo Drop %</span>
+                            <input
+                              type="number"
+                              min="0"
+                              max="1"
+                              step="0.05"
+                              value={rulesetDraft.cargoDropPct}
+                              onChange={(e) =>
+                                setRulesetDraft({
+                                  ...rulesetDraft,
+                                  cargoDropPct: Math.min(
+                                    1,
+                                    Math.max(0, Number(e.target.value) || 0)
+                                  ),
+                                })
+                              }
+                              className={`${numCls} w-18`}
+                            />
+                          </label>
+
+                          <label className="flex flex-col gap-0.5">
+                            <span className="font-mono uppercase text-slate-400">Full Load Bonus</span>
+                            <input
+                              type="number"
+                              min="0"
+                              max="2"
+                              step="0.05"
+                              value={rulesetDraft.fullCargoOffloadBonusPct}
+                              onChange={(e) =>
+                                setRulesetDraft({
+                                  ...rulesetDraft,
+                                  fullCargoOffloadBonusPct: Math.max(
+                                    0,
+                                    Number(e.target.value) || 0
+                                  ),
+                                })
+                              }
+                              className={`${numCls} w-18`}
+                            />
+                          </label>
+
+                          <label className="flex flex-col gap-0.5">
+                            <span className="font-mono uppercase text-slate-400">Min Players</span>
+                            <input
+                              type="number"
+                              min="1"
+                              max="4"
+                              value={rulesetDraft.minPlayersToStart}
+                              onChange={(e) =>
+                                setRulesetDraft({
+                                  ...rulesetDraft,
+                                  minPlayersToStart: Math.min(
+                                    4,
+                                    Math.max(1, Math.floor(Number(e.target.value) || 2))
+                                  ),
+                                })
+                              }
+                              className={`${numCls} w-16`}
+                            />
+                          </label>
+
+                          <label className="flex flex-col gap-0.5">
+                            <span className="font-mono uppercase text-slate-400">Safe Zone (px)</span>
+                            <input
+                              type="number"
+                              min="0"
+                              step="20"
+                              value={rulesetDraft.baseSafeZoneRadius}
+                              onChange={(e) =>
+                                setRulesetDraft({
+                                  ...rulesetDraft,
+                                  baseSafeZoneRadius: Math.max(0, Number(e.target.value) || 0),
+                                })
+                              }
+                              className={`${numCls} w-18`}
+                            />
+                          </label>
+                        </div>
+
+                        {/* Victory & Base Defense Toggles */}
+                        <div className="flex flex-wrap items-center gap-3 pt-1.5 border-t border-white/[0.06] text-[10px] font-mono text-slate-300">
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={rulesetDraft.enableCapitalVictory}
+                              onChange={(e) =>
+                                setRulesetDraft({
+                                  ...rulesetDraft,
+                                  enableCapitalVictory: e.target.checked,
+                                })
+                              }
+                              className="accent-emerald-400 cursor-pointer"
+                            />
+                            <span>Capital Goal Victory</span>
+                          </label>
+
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={rulesetDraft.enableBaseDestructionVictory}
+                              onChange={(e) =>
+                                setRulesetDraft({
+                                  ...rulesetDraft,
+                                  enableBaseDestructionVictory: e.target.checked,
+                                })
+                              }
+                              className="accent-rose-400 cursor-pointer"
+                            />
+                            <span>Base Destruction Elim</span>
+                          </label>
+
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={rulesetDraft.enableBankruptcyElimination}
+                              onChange={(e) =>
+                                setRulesetDraft({
+                                  ...rulesetDraft,
+                                  enableBankruptcyElimination: e.target.checked,
+                                })
+                              }
+                              className="accent-amber-400 cursor-pointer"
+                            />
+                            <span>Bankruptcy Elim</span>
+                          </label>
+
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={rulesetDraft.basePointDefenseEnabled}
+                              onChange={(e) =>
+                                setRulesetDraft({
+                                  ...rulesetDraft,
+                                  basePointDefenseEnabled: e.target.checked,
+                                })
+                              }
+                              className="accent-cyan-400 cursor-pointer"
+                            />
+                            <span>Base Point-Defense</span>
+                          </label>
+                        </div>
+                        </div>
                       )}
                     </div>
 
@@ -628,14 +859,17 @@ export const SpacePiratesArenaAdminCard: React.FC<SpacePiratesArenaAdminCardProp
                                 </div>
 
                                 <div className="flex items-center gap-2.5 text-[11px] font-mono shrink-0">
+                                  <span className="text-[10px] text-amber-300 font-bold">
+                                    T{r.tierRank || 1}
+                                  </span>
                                   <span className="text-[10px] text-emerald-300">
-                                    {r.yieldPerSec}/s
+                                    ${r.dollarValuePerUnit || r.yieldPerSec}/u
                                   </span>
                                   <span className="text-[10px] text-slate-400">
                                     Wt:{r.spawnWeight}
                                   </span>
                                   <span className="font-bold text-cyan-300">
-                                    {r.maxCargoValue} RES
+                                    ${r.maxCargoValue}
                                   </span>
                                 </div>
                               </div>
@@ -643,16 +877,37 @@ export const SpacePiratesArenaAdminCard: React.FC<SpacePiratesArenaAdminCardProp
                               {isExpanded && (
                                 <div className="px-2.5 pb-2 pt-2 border-t border-white/[0.07] bg-[#040814]/60 rounded-b-lg flex flex-wrap items-end gap-2 text-[9px]">
                                   <label className="flex flex-col gap-0.5">
-                                    <span className="font-mono uppercase text-emerald-300">
-                                      Yield / Sec
+                                    <span className="font-mono uppercase text-amber-300">
+                                      Tier (1–5)
                                     </span>
                                     <input
                                       type="number"
                                       min="1"
-                                      value={draft.yieldPerSec}
+                                      max="5"
+                                      value={draft.tierRank || 1}
                                       onChange={(e) =>
                                         patchResDraft(r, {
-                                          yieldPerSec: Math.max(
+                                          tierRank: Math.min(
+                                            5,
+                                            Math.max(1, Math.floor(Number(e.target.value) || 1))
+                                          ),
+                                        })
+                                      }
+                                      className={`${numCls} w-14 text-amber-300 font-bold`}
+                                    />
+                                  </label>
+
+                                  <label className="flex flex-col gap-0.5">
+                                    <span className="font-mono uppercase text-emerald-300">
+                                      $/Unit
+                                    </span>
+                                    <input
+                                      type="number"
+                                      min="1"
+                                      value={draft.dollarValuePerUnit || draft.yieldPerSec}
+                                      onChange={(e) =>
+                                        patchResDraft(r, {
+                                          dollarValuePerUnit: Math.max(
                                             1,
                                             Math.floor(Number(e.target.value) || 1)
                                           ),
@@ -664,7 +919,7 @@ export const SpacePiratesArenaAdminCard: React.FC<SpacePiratesArenaAdminCardProp
 
                                   <label className="flex flex-col gap-0.5">
                                     <span className="font-mono uppercase text-cyan-300">
-                                      Max Cargo (RES)
+                                      Max Cargo ($)
                                     </span>
                                     <input
                                       type="number"
@@ -743,11 +998,7 @@ export const SpacePiratesArenaAdminCard: React.FC<SpacePiratesArenaAdminCardProp
                 )}
 
                 {activeModal === 'spawn-pool' && (
-                  <SpawnPoolManagerPanel
-                    rulesetId={adminConfig.ruleset.rulesetId || 1}
-                    gameMode="space_pirates_arena"
-                    embedded
-                  />
+                  <SpacePiratesArenaMapPoolPanel onChanged={loadPoolCount} />
                 )}
 
                 {activeModal === 'arena-units' && (
@@ -755,6 +1006,13 @@ export const SpacePiratesArenaAdminCard: React.FC<SpacePiratesArenaAdminCardProp
                     units={adminConfig.units}
                     unitTemplates={adminConfig.unitTemplates}
                     onConfigChanged={onRefreshConfig}
+                  />
+                )}
+
+                {activeModal === 'lore-ai' && (
+                  <SpacePiratesArenaLoreAIEditor
+                    units={adminConfig.units}
+                    squadCostMultiplier={adminConfig.ruleset.squadCostMultiplier}
                   />
                 )}
               </div>

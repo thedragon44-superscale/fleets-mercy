@@ -88,10 +88,14 @@ export const ArenaDeployDeck: React.FC<ArenaDeployDeckProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [canCommand, activeLoadout, onDeploySquad]);
 
-  const elapsedSec = Math.floor(hud.elapsedTicks / 60);
-  const mins = Math.floor(elapsedSec / 60);
-  const secs = elapsedSec % 60;
+  const hasTimeLimit = hud.matchTimeRemainingSec >= 0;
+  const displaySec = hasTimeLimit
+    ? Math.max(0, Math.ceil(hud.matchTimeRemainingSec))
+    : Math.floor(hud.elapsedTicks / 60);
+  const mins = Math.floor(displaySec / 60);
+  const secs = displaySec % 60;
   const timerStr = `${mins}:${secs < 10 ? `0${secs}` : secs}`;
+  const timerUrgent = hasTimeLimit && displaySec <= 30;
 
   return (
     <div className="relative w-full shrink-0 bg-[#070b15]/94 backdrop-blur-xl border-t border-white/[0.09] px-4 py-2 text-slate-100 select-none z-30 shadow-[0_-12px_36px_rgba(0,0,0,0.55)]">
@@ -109,7 +113,18 @@ export const ArenaDeployDeck: React.FC<ArenaDeployDeckProps> = ({
             {hud.roomId} · {hud.matchMode.toUpperCase()}
           </span>
           <span className="text-slate-600">|</span>
-          <span className="text-cyan-300 font-bold">{timerStr}</span>
+          <span
+            className={`font-bold ${
+              timerUrgent
+                ? 'text-rose-400 animate-pulse'
+                : hasTimeLimit
+                ? 'text-amber-300'
+                : 'text-cyan-300'
+            }`}
+            title={hasTimeLimit ? 'Match Time Remaining' : 'Match Elapsed Time'}
+          >
+            {hasTimeLimit ? `⏱ ${timerStr}` : timerStr}
+          </span>
           <span className="text-slate-600">|</span>
           <span className="text-slate-300">
             Fleet: <strong className="text-white">{shipCount}</strong>/{shipCap}
@@ -132,10 +147,12 @@ export const ArenaDeployDeck: React.FC<ArenaDeployDeckProps> = ({
               }}
             />
           </div>
-          <span className="text-xs font-mono font-bold text-amber-300 shrink-0 min-w-[124px] text-right">
-            {resCurrent.toLocaleString()} / {resMax.toLocaleString()}
+          <span className="text-xs font-mono font-bold text-amber-300 shrink-0 min-w-[132px] text-right">
+            ${resCurrent.toLocaleString()} / ${resMax.toLocaleString()}
             {mySeat && mySeat.inTransitCargo > 0 && (
-              <span className="text-emerald-300 ml-1">(+{mySeat.inTransitCargo})</span>
+              <span className="text-emerald-300 ml-1">
+                (+${mySeat.inTransitCargo.toLocaleString()})
+              </span>
             )}
           </span>
         </div>
@@ -190,7 +207,7 @@ export const ArenaDeployDeck: React.FC<ArenaDeployDeckProps> = ({
                 type="button"
                 disabled={!affordable}
                 onClick={() => onDeploySquad(sq.id)}
-                title={`${sq.name} (${sq.units.length} ships · ${sq.formation} · ${sq.doctrine}) — ${cost} RES`}
+                title={`${sq.name} (${sq.units.length} ships · ${sq.formation} · ${sq.doctrine}) — $${cost}`}
                 className="h-7 px-2.5 rounded-full border flex items-center justify-between gap-2 transition cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed hover:brightness-125"
                 style={{
                   backgroundColor: `${color.hex}24`,
@@ -209,7 +226,7 @@ export const ArenaDeployDeck: React.FC<ArenaDeployDeckProps> = ({
                   </span>
                 </div>
                 <span className="font-mono text-[10px] font-bold text-amber-300 shrink-0">
-                  {cost}
+                  ${cost}
                 </span>
               </button>
             );
@@ -232,7 +249,7 @@ export const ArenaDeployDeck: React.FC<ArenaDeployDeckProps> = ({
                   type="button"
                   disabled={!affordable}
                   onClick={() => onDeployUnit(cfg.unitClass)}
-                  title={`${label} (${cfg.weightClass}W${cfg.isHarvester ? ' · Harvester' : ''}) — ${cost} RES`}
+                  title={`${label} (${cfg.weightClass}W${cfg.isHarvester ? ' · Harvester' : ''}) — $${cost}`}
                   className="h-[60px] px-1.5 py-1 rounded-lg border bg-white/[0.03] hover:bg-white/[0.09] disabled:opacity-35 disabled:cursor-not-allowed flex flex-col items-center justify-between transition cursor-pointer"
                   style={{
                     borderColor: affordable ? `${accentHex}77` : 'rgba(255,255,255,0.08)',
@@ -254,7 +271,7 @@ export const ArenaDeployDeck: React.FC<ArenaDeployDeckProps> = ({
                     {label}
                   </span>
                   <span className="font-mono text-[9px] font-bold leading-none text-amber-300">
-                    {cost} RES
+                    ${cost}
                   </span>
                 </button>
               );

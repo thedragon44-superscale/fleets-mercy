@@ -22,7 +22,8 @@ enum MatchPhase : ubyte {
 enum WinReason : ubyte {
   None = 0,
   ResourceGoalReached = 1,
-  LastCommanderStanding = 2
+  LastCommanderStanding = 2,
+  TimeLimitReached = 3
 }
 
 enum SeatKind : ubyte {
@@ -54,7 +55,8 @@ enum ClientActionType : ubyte {
   DeployUnit = 6,
   DeploySquad = 7,
   DeployBattalion = 8,
-  ResetMatch = 9
+  ResetMatch = 9,
+  SetMap = 10
 }
 
 enum ArenaEventKind : ubyte {
@@ -239,6 +241,7 @@ table SPASeatState {
   total_stolen: int;
   kills: ushort;
   losses: ushort;
+  ai_commander_id: int;
 }
 
 table SPAArenaEvent {
@@ -274,6 +277,8 @@ table SPAServerState {
   seats: [SPASeatState];
   events: [SPAArenaEvent];
   env_objects: [SPAEnvObject];
+  map_id: int;
+  match_time_remaining_sec: float;
 }
 
 // --- UPSTREAM: CLIENT ACTIONS (Binary WebSocket Messages) ---
@@ -288,6 +293,8 @@ table SPAClientAction {
   loadout_slot: ubyte;
   unit_type: string;
   comp_id: ubyte;
+  map_id: int;
+  ai_commander_id: int;
 }
 
 root_type SPAServerState;

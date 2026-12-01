@@ -1,5 +1,6 @@
 // src/components/mapBuilder/composer/composerTypes.ts
 import { EnvBlueprint } from '../../../services/envService';
+import { MapType } from '../../../services/mapService';
 
 export interface EditorPlacement {
   localKey: string;
@@ -16,7 +17,7 @@ export interface EditorPlacement {
   orbitSpeed: number;
 }
 
-export interface ArenaPreset {
+export interface TheatrePreset {
   key: string;
   label: string;
   badge: string;
@@ -26,12 +27,37 @@ export interface ArenaPreset {
   accent: string;
 }
 
-export const ARENA_PRESETS: ArenaPreset[] = [
+export interface MapTypeMeta {
+  label: string;
+  short: string;
+  accent: string;
+  description: string;
+  modesLabel: string;
+}
+
+export const MAP_TYPE_META: Record<MapType, MapTypeMeta> = {
+  arena: {
+    label: 'Arena Map',
+    short: 'ARENA',
+    accent: '#fbbf24',
+    description: 'Fixed to the Space Pirate’s Arena viewport for Space Pirates Casino & SPA.',
+    modesLabel: "Space Pirates Casino & Space Pirate's Arena",
+  },
+  theatre: {
+    label: 'Theatre Map',
+    short: 'THEATRE',
+    accent: '#22d3ee',
+    description: 'Custom or preset sector dimensions for 20v20 Team Deathmatch & Sandbox.',
+    modesLabel: '20v20 TDM & Unit Testing Sandbox',
+  },
+};
+
+export const THEATRE_PRESETS: TheatrePreset[] = [
   {
-    key: 'arena',
-    label: 'Tactical Arena',
+    key: 'tactical',
+    label: 'Tactical Sector',
     badge: '2400×1600',
-    description: 'Compact close-quarters arena ideal for tight cover fights and unit testing.',
+    description: 'Compact close-quarters sector ideal for tight cover fights and unit testing.',
     w: 2400,
     h: 1600,
     accent: '#38bdf8',
@@ -46,7 +72,7 @@ export const ARENA_PRESETS: ArenaPreset[] = [
     accent: '#fbbf24',
   },
   {
-    key: 'sector',
+    key: 'battle',
     label: 'Full Battle Sector',
     badge: '12000×12000',
     description: 'Expansive 20v20 fleet engagement space built for major worlds and orbital systems.',

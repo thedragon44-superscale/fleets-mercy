@@ -362,7 +362,7 @@ export const SpacePiratesArenaUnitsEditor: React.FC<SpacePiratesArenaUnitsEditor
 
                   <div className="flex items-center gap-2 shrink-0">
                     <span className="text-[11px] font-mono font-bold text-cyan-300">
-                      {u.isBase ? 'CITADEL' : `${u.resourceCost} RES`}
+                      {u.isBase ? 'CITADEL' : `$${u.resourceCost}`}
                     </span>
 
                     {!u.isBase && (
@@ -407,7 +407,7 @@ export const SpacePiratesArenaUnitsEditor: React.FC<SpacePiratesArenaUnitsEditor
                     <div className="flex flex-wrap items-end gap-2 text-[9px]">
                       {!u.isBase && (
                         <label className="flex flex-col gap-0.5">
-                          <span className="font-mono uppercase text-cyan-300">Cost (RES)</span>
+                          <span className="font-mono uppercase text-cyan-300">Cost ($)</span>
                           <input
                             type="number"
                             min="0"

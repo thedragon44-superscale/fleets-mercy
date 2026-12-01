@@ -50,6 +50,8 @@ func testConfig() models.SPAConfigSnapshot {
 			SquadCostMultiplier: 1, BattalionCostMultiplier: 1,
 			DeployCooldownTicks: 0, CountdownSec: 0,
 			BaseShieldRegenPerSec: 65, BaseRegenDelaySec: 6,
+			EnableCapitalVictory: true, EnableBaseDestructionVictory: true, EnableBankruptcyElimination: true,
+			CargoDropPct: 1.0, MinPlayersToStart: 2, BasePointDefenseEnabled: true,
 		},
 		Units:     units,
 		Resources: map[string]models.SPAResource{},
@@ -72,6 +74,7 @@ func newStartedRoom(t *testing.T) *ArenaRoom {
 		IndividualUnits: []string{"mining_barge", "viper_interceptor", "torpedo_bomber"},
 		Squads:          testConfig().AIPresets[0].Squads,
 	})
+	r.configureAISeatLocked(3, SpacePiratesArena.AIDifficultyTactician, "", 0)
 	r.hostSeat = 0
 	r.startMatchLocked()
 	if r.phase != SpacePiratesArena.MatchPhaseActive {

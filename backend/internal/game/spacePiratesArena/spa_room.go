@@ -76,7 +76,7 @@ func ListOpenPvPRooms() []models.SPARoomSummary {
 			r.mu.Unlock()
 			continue
 		}
-		sum := models.SPARoomSummary{RoomID: r.roomID, MatchMode: r.matchMode, Phase: "lobby"}
+		sum := models.SPARoomSummary{RoomID: r.roomID, MatchMode: r.matchMode, Phase: "lobby", MapID: r.mapID}
 		for i := 0; i < MaxSeats; i++ {
 			s := &r.seats[i]
 			switch {
@@ -175,6 +175,7 @@ func (c *arenaClient) writePump() {
 type ArenaRoom struct {
 	roomID    string
 	matchMode string
+	mapID     int
 	config    models.SPAConfigSnapshot
 
 	mu       sync.Mutex
@@ -362,6 +363,28 @@ func (r *ArenaRoom) handleAction(client *arenaClient, act DecodedClientAction) {
 		}
 		r.mu.Unlock()
 
+	case SpacePiratesArena.ClientActionTypeSetMap:
+		r.mu.Lock()
+		canChange := (r.isHostLocked(client) || r.hostSeat < 0) && r.phase == SpacePiratesArena.MatchPhaseLobby
+		rs := r.config.Ruleset
+		resCopy := r.config.Resources
+		r.mu.Unlock()
+		if !canChange {
+			return
+		}
+		var newWorld *WorldState
+		if act.MapID > 0 {
+			newWorld = NewWorldStateForArenaMap(act.MapID, rs.ArenaWidth, rs.ArenaHeight, resCopy)
+		} else {
+			newWorld = NewWorldState(rs.ArenaWidth, rs.ArenaHeight, rs.TargetClusterCount, resCopy)
+		}
+		r.mu.Lock()
+		if (r.isHostLocked(client) || r.hostSeat < 0) && r.phase == SpacePiratesArena.MatchPhaseLobby {
+			r.mapID = act.MapID
+			r.world = newWorld
+		}
+		r.mu.Unlock()
+
 	case SpacePiratesArena.ClientActionTypeStartMatch:
 		r.mu.Lock()
 		if r.isHostLocked(client) {
@@ -493,7 +516,7 @@ func (r *ArenaRoom) handleConfigureSeatLocked(act DecodedClientAction) {
 	}
 	switch act.SeatKind {
 	case SpacePiratesArena.SeatKindAI:
-		r.configureAISeatLocked(idx, act.AIDifficulty, act.AIPresetKey)
+		r.configureAISeatLocked(idx, act.AIDifficulty, act.AIPresetKey, act.AICommanderID)
 	case SpacePiratesArena.SeatKindHuman:
 		r.seats[idx] = Seat{SeatIndex: idx, Kind: SpacePiratesArena.SeatKindHuman}
 		r.seatConn[idx] = nil
@@ -503,7 +526,27 @@ func (r *ArenaRoom) handleConfigureSeatLocked(act DecodedClientAction) {
 	}
 }
 
-func (r *ArenaRoom) configureAISeatLocked(idx int8, diff SpacePiratesArena.AIDifficulty, presetKey string) {
+func (r *ArenaRoom) configureAISeatLocked(idx int8, diff SpacePiratesArena.AIDifficulty, presetKey string, commanderID int) {
+	if commanderID > 0 {
+		if cmd, ok := db.GetSPAAICommander(commanderID); ok && cmd.IsEnabled {
+			prof := models.NormalizeAIDeployProfile(cmd.DeployProfile)
+			s := Seat{
+				SeatIndex:       idx,
+				Kind:            SpacePiratesArena.SeatKindAI,
+				Occupied:        true,
+				AIDifficulty:    diff,
+				AICommanderID:   cmd.CommanderID,
+				AIDeployProfile: &prof,
+				Username:        cmd.DisplayLabel(),
+			}
+			loadout := db.CommanderToLoadout(cmd)
+			r.seats[idx] = s
+			r.seatConn[idx] = nil
+			r.applyLoadoutLocked(idx, 0, loadout)
+			return
+		}
+	}
+
 	var preset *models.SPAAIPreset
 	for i := range r.config.AIPresets {
 		p := &r.config.AIPresets[i]
@@ -594,11 +637,14 @@ func (r *ArenaRoom) startMatchLocked() {
 			active++
 		}
 	}
-	if active < 2 {
+	rs := r.config.Ruleset
+	minPlayers := rs.MinPlayersToStart
+	if minPlayers < 1 {
+		minPlayers = 2
+	}
+	if active < minPlayers {
 		return
 	}
-
-	rs := r.config.Ruleset
 	spawns := SeatSpawnPoints(r.world.ArenaWidth, r.world.ArenaHeight)
 	r.units = make(map[string]*Unit, 128)
 	r.projectiles = r.projectiles[:0]
@@ -617,6 +663,8 @@ func (r *ArenaRoom) startMatchLocked() {
 		}
 		s.ResourceCurrent = rs.StartingResource
 		s.ResourceMax = rs.MaxResourceMeter
+		s.PassiveCapitalAccum = 0
+		s.AISquadCursor = 0
 		s.Eliminated = false
 		s.EliminationReason = SpacePiratesArena.EliminationReasonNone
 		s.TotalHarvested, s.TotalStolen, s.Kills, s.Losses = 0, 0, 0, 0
@@ -956,8 +1004,83 @@ func (r *ArenaRoom) stepActiveLocked(detached map[uint32]bool) {
 	r.stepWeaponsLocked()
 	r.stepProjectilesLocked()
 	r.stepCryoDamageLocked()
+	r.stepPassiveCapitalLocked()
 	r.cleanupDestroyedLocked()
 	r.checkEliminationsAndVictoryLocked()
+	r.checkMatchTimerLocked()
+}
+
+func (r *ArenaRoom) stepPassiveCapitalLocked() {
+	rate := r.config.Ruleset.PassiveCapitalPerSec
+	if rate <= 0 || r.phase != SpacePiratesArena.MatchPhaseActive {
+		return
+	}
+	perTick := float64(rate) / TickRateHz
+	for i := int8(0); i < MaxSeats; i++ {
+		s := &r.seats[i]
+		if !s.Occupied || s.Eliminated || s.Kind == SpacePiratesArena.SeatKindClosed {
+			continue
+		}
+		s.PassiveCapitalAccum += perTick
+		if s.PassiveCapitalAccum >= 1.0 {
+			whole := int32(math.Floor(s.PassiveCapitalAccum))
+			s.PassiveCapitalAccum -= float64(whole)
+			s.ResourceCurrent += whole
+			if s.ResourceMax > 0 && s.ResourceCurrent > s.ResourceMax {
+				s.ResourceCurrent = s.ResourceMax
+			}
+			if r.config.Ruleset.EnableCapitalVictory && s.ResourceMax > 0 && s.ResourceCurrent >= s.ResourceMax {
+				r.finishMatchLocked(i, SpacePiratesArena.WinReasonResourceGoalReached)
+				return
+			}
+		}
+	}
+}
+
+func (r *ArenaRoom) checkMatchTimerLocked() {
+	limitSec := r.config.Ruleset.MatchTimeLimitSec
+	if limitSec <= 0 || r.phase != SpacePiratesArena.MatchPhaseActive {
+		return
+	}
+	if r.tick <= r.matchStartTick {
+		return
+	}
+	elapsedTicks := r.tick - r.matchStartTick
+	if elapsedTicks < uint64(limitSec)*TickRateHz {
+		return
+	}
+	if r.config.Ruleset.TiebreakerMode == "sudden_death" {
+		return
+	}
+
+	winner := int8(-1)
+	bestScore := -1.0
+	tied := false
+	for i := int8(0); i < MaxSeats; i++ {
+		s := &r.seats[i]
+		if s.Kind == SpacePiratesArena.SeatKindClosed || s.Eliminated || s.ResourceMax == 0 {
+			continue
+		}
+		var score float64
+		if r.config.Ruleset.TiebreakerMode == "highest_base_hp" {
+			if base := r.units[s.BaseUnitID]; base != nil && !base.IsDestroyed {
+				score = base.UnifiedShield + base.UnifiedHull
+			}
+		} else {
+			score = float64(s.ResourceCurrent)
+		}
+		if score > bestScore {
+			bestScore = score
+			winner = i
+			tied = false
+		} else if score == bestScore {
+			tied = true
+		}
+	}
+	if tied {
+		winner = -1
+	}
+	r.finishMatchLocked(winner, SpacePiratesArena.WinReasonTimeLimitReached)
 }
 
 // onHarvestDeliveredLocked refills the seat's resource meter (clamped at max) and checks the 5,000 victory goal.
@@ -976,15 +1099,15 @@ func (r *ArenaRoom) onHarvestDeliveredLocked(seatIdx int8, amount int32, stolen 
 	s.TotalHarvested += amount
 
 	kind := SpacePiratesArena.ArenaEventKindCargoDelivered
-	label := fmt.Sprintf("+%d RES", amount)
+	label := fmt.Sprintf("+$%d", amount)
 	if stolen {
 		s.TotalStolen += amount
 		kind = SpacePiratesArena.ArenaEventKindCargoStolen
-		label = fmt.Sprintf("STOLEN +%d", amount)
+		label = fmt.Sprintf("STOLEN +$%d", amount)
 	}
 	r.pushEventLocked(kind, seatIdx, -1, pos, amount, resType, label)
 
-	if s.ResourceMax > 0 {
+	if r.config.Ruleset.EnableCapitalVictory && s.ResourceMax > 0 {
 		pct := float64(s.ResourceCurrent) / float64(s.ResourceMax)
 		if pct >= 0.9 && !s.Milestone90Sent {
 			s.Milestone90Sent, s.Milestone75Sent = true, true
@@ -1170,10 +1293,13 @@ func (r *ArenaRoom) cleanupDestroyedLocked() {
 		if !u.IsDestroyed {
 			continue
 		}
-		if u.IsHarvester && u.CargoHeld > 0 {
-			drop := r.world.SpawnCargoDrop(u.Pos, u.CargoHeld, u.ResourceKey, u.ResourceType, u.SeatIndex, ttl)
-			if drop != nil {
-				r.pushEventLocked(SpacePiratesArena.ArenaEventKindCargoDropped, u.SeatIndex, u.LastAttackerSeat, u.Pos, u.CargoHeld, u.ResourceType, fmt.Sprintf("CARGO DROPPED %d", u.CargoHeld))
+		if u.IsHarvester && u.CargoHeld > 0 && r.config.Ruleset.CargoDropPct > 0 {
+			dropAmt := int32(math.Round(float64(u.CargoHeld) * r.config.Ruleset.CargoDropPct))
+			if dropAmt > 0 {
+				drop := r.world.SpawnCargoDrop(u.Pos, dropAmt, u.ResourceKey, u.ResourceType, u.SeatIndex, ttl)
+				if drop != nil {
+					r.pushEventLocked(SpacePiratesArena.ArenaEventKindCargoDropped, u.SeatIndex, u.LastAttackerSeat, u.Pos, dropAmt, u.ResourceType, fmt.Sprintf("CARGO DROPPED $%d", dropAmt))
+				}
 			}
 		}
 		if u.SeatIndex >= 0 && u.SeatIndex < MaxSeats && !u.IsBase {
@@ -1205,11 +1331,11 @@ func (r *ArenaRoom) checkEliminationsAndVictoryLocked() {
 		if s.Kind == SpacePiratesArena.SeatKindClosed || s.Eliminated || s.ResourceMax == 0 {
 			continue
 		}
-		if !s.BaseAlive {
+		if r.config.Ruleset.EnableBaseDestructionVictory && !s.BaseAlive {
 			r.eliminateSeatLocked(i, SpacePiratesArena.EliminationReasonBaseDestroyed)
 			continue
 		}
-		if shipCounts[i] == 0 && s.ResourceCurrent < s.MinDeployCost {
+		if r.config.Ruleset.EnableBankruptcyElimination && shipCounts[i] == 0 && s.ResourceCurrent < s.MinDeployCost {
 			r.eliminateSeatLocked(i, SpacePiratesArena.EliminationReasonBankruptNoUnits)
 		}
 	}
@@ -1329,6 +1455,14 @@ func (r *ArenaRoom) encodeLocked() []byte {
 	if maxUnits > 65535 {
 		maxUnits = 65535
 	}
+	var remainingSec float32 = -1
+	if limit := r.config.Ruleset.MatchTimeLimitSec; limit > 0 {
+		rem := float64(limit) - float64(elapsed)/TickRateHz
+		if rem < 0 {
+			rem = 0
+		}
+		remainingSec = float32(rem)
+	}
 	return r.codec.EncodeServerState(ServerStateSnapshot{
 		Tick:                  r.tick,
 		RoomID:                r.roomID,
@@ -1340,6 +1474,8 @@ func (r *ArenaRoom) encodeLocked() []byte {
 		WinReason:             r.winReason,
 		MaxResourceMeter:      r.config.Ruleset.MaxResourceMeter,
 		MaxActiveUnitsPerSeat: uint16(maxUnits),
+		MapID:                 r.mapID,
+		MatchTimeRemainingSec: remainingSec,
 		World:                 r.world,
 		Units:                 r.units,
 		Projectiles:           r.projectiles,

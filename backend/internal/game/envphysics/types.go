@@ -118,7 +118,8 @@ type EnvComponent struct {
 type ActiveEnvObject struct {
 	ID             uint32
 	BlueprintID    int
-	PoolID         int // Non-zero for Space Pirates sp_env_pool entries
+	PoolID         int  // Non-zero for Space Pirates sp_env_pool or map_env_spawn_pool entries
+	IsPermanent    bool // True for authored map_env_placements (never despawns or counts toward floating cap)
 	ObjectType     string
 	ObjectTypeCode uint8
 	Center         Vec2

@@ -340,7 +340,7 @@ export const ArenaDockingCard: React.FC<ArenaDockingCardProps> = ({
                       className="w-36"
                     />
 
-                    {cost > 0 && <span className="text-amber-300">{cost} RES</span>}
+                    {cost > 0 && <span className="text-amber-300">${cost}</span>}
                     <span className="text-slate-400">
                       {squadUnits.length}/{FORMATION_SLOTS.length}
                     </span>
@@ -388,7 +388,7 @@ export const ArenaDockingCard: React.FC<ArenaDockingCardProps> = ({
                             </div>
                           </div>
                           <span className="text-[7px] text-amber-300 font-bold uppercase truncate">
-                            {cfg.resourceCost} RES
+                            ${cfg.resourceCost}
                           </span>
                         </div>
                       );
@@ -450,7 +450,7 @@ export const ArenaDockingCard: React.FC<ArenaDockingCardProps> = ({
                     </span>
                   </div>
                   <span className="text-[9px] font-bold text-amber-300">
-                    {unit.resourceCost} RES
+                    ${unit.resourceCost}
                   </span>
                 </button>
               ))}

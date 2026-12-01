@@ -165,8 +165,18 @@ envObjectsLength():number {
   return offset ? this.bb!.__vector_len(this.bb_pos + offset) : 0;
 }
 
+mapId():number {
+  const offset = this.bb!.__offset(this.bb_pos, 42);
+  return offset ? this.bb!.readInt32(this.bb_pos + offset) : 0;
+}
+
+matchTimeRemainingSec():number {
+  const offset = this.bb!.__offset(this.bb_pos, 44);
+  return offset ? this.bb!.readFloat32(this.bb_pos + offset) : 0.0;
+}
+
 static startSPAServerState(builder:flatbuffers.Builder) {
-  builder.startObject(19);
+  builder.startObject(21);
 }
 
 static addTick(builder:flatbuffers.Builder, tick:bigint) {
@@ -329,6 +339,14 @@ static startEnvObjectsVector(builder:flatbuffers.Builder, numElems:number) {
   builder.startVector(4, numElems, 4);
 }
 
+static addMapId(builder:flatbuffers.Builder, mapId:number) {
+  builder.addFieldInt32(19, mapId, 0);
+}
+
+static addMatchTimeRemainingSec(builder:flatbuffers.Builder, matchTimeRemainingSec:number) {
+  builder.addFieldFloat32(20, matchTimeRemainingSec, 0.0);
+}
+
 static endSPAServerState(builder:flatbuffers.Builder):flatbuffers.Offset {
   const offset = builder.endObject();
   return offset;
@@ -342,7 +360,7 @@ static finishSizePrefixedSPAServerStateBuffer(builder:flatbuffers.Builder, offse
   builder.finish(offset, undefined, true);
 }
 
-static createSPAServerState(builder:flatbuffers.Builder, tick:bigint, roomIdOffset:flatbuffers.Offset, matchModeOffset:flatbuffers.Offset, phase:MatchPhase, countdownTicks:number, elapsedTicks:bigint, winnerSeatIndex:number, winReason:WinReason, arenaWidth:number, arenaHeight:number, maxResourceMeter:number, maxActiveUnitsPerSeat:number, unitsOffset:flatbuffers.Offset, projectilesOffset:flatbuffers.Offset, cryoCloudsOffset:flatbuffers.Offset, cargoDropsOffset:flatbuffers.Offset, seatsOffset:flatbuffers.Offset, eventsOffset:flatbuffers.Offset, envObjectsOffset:flatbuffers.Offset):flatbuffers.Offset {
+static createSPAServerState(builder:flatbuffers.Builder, tick:bigint, roomIdOffset:flatbuffers.Offset, matchModeOffset:flatbuffers.Offset, phase:MatchPhase, countdownTicks:number, elapsedTicks:bigint, winnerSeatIndex:number, winReason:WinReason, arenaWidth:number, arenaHeight:number, maxResourceMeter:number, maxActiveUnitsPerSeat:number, unitsOffset:flatbuffers.Offset, projectilesOffset:flatbuffers.Offset, cryoCloudsOffset:flatbuffers.Offset, cargoDropsOffset:flatbuffers.Offset, seatsOffset:flatbuffers.Offset, eventsOffset:flatbuffers.Offset, envObjectsOffset:flatbuffers.Offset, mapId:number, matchTimeRemainingSec:number):flatbuffers.Offset {
   SPAServerState.startSPAServerState(builder);
   SPAServerState.addTick(builder, tick);
   SPAServerState.addRoomId(builder, roomIdOffset);
@@ -363,6 +381,8 @@ static createSPAServerState(builder:flatbuffers.Builder, tick:bigint, roomIdOffs
   SPAServerState.addSeats(builder, seatsOffset);
   SPAServerState.addEvents(builder, eventsOffset);
   SPAServerState.addEnvObjects(builder, envObjectsOffset);
+  SPAServerState.addMapId(builder, mapId);
+  SPAServerState.addMatchTimeRemainingSec(builder, matchTimeRemainingSec);
   return SPAServerState.endSPAServerState(builder);
 }
 }

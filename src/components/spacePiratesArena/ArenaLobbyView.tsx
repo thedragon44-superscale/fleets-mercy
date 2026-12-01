@@ -9,7 +9,9 @@ import {
   SPASeatSnapshot,
   SeatKind,
 } from '../../parsers/spacePiratesArenaCodec';
+import { MapDefinition } from '../../services/mapService';
 import {
+  LoreAISnapshot,
   SPAConfigSnapshot,
   SPAPlayerLoadout,
 } from '../../services/spaService';
@@ -21,6 +23,8 @@ export interface ArenaLobbyViewProps {
   playerId: number;
   config: SPAConfigSnapshot;
   loadouts: SPAPlayerLoadout[];
+  arenaMaps: MapDefinition[];
+  loreAI: LoreAISnapshot | null;
   selectedLoadoutSlot: number;
   onSelectLoadoutSlot: (slot: number) => void;
   onLoadoutSaved: (saved: SPAPlayerLoadout) => void;
@@ -36,8 +40,10 @@ export interface ArenaLobbyViewProps {
     seatIndex: number,
     kind: SeatKind,
     difficulty?: AIDifficulty,
-    presetKey?: string
+    presetKey?: string,
+    aiCommanderId?: number
   ) => void;
+  onSetMap: (mapId: number) => void;
   onStartMatch: () => void;
   onExitToMenu: () => void;
 }
@@ -54,6 +60,8 @@ export const ArenaLobbyView: React.FC<ArenaLobbyViewProps> = ({
   playerId,
   config,
   loadouts,
+  arenaMaps,
+  loreAI,
   selectedLoadoutSlot,
   onSelectLoadoutSlot,
   onLoadoutSaved,
@@ -66,6 +74,7 @@ export const ArenaLobbyView: React.FC<ArenaLobbyViewProps> = ({
   onJoinSeat,
   onLeaveSeat,
   onConfigureSeat,
+  onSetMap,
   onStartMatch,
   onExitToMenu,
 }) => {
@@ -78,10 +87,47 @@ export const ArenaLobbyView: React.FC<ArenaLobbyViewProps> = ({
     [config.aiPresets]
   );
 
+  const aiCommanderOptions = useMemo<GlassSelectOption[]>(() => {
+    const opts: GlassSelectOption[] = [
+      { value: '0', label: 'Generic AI Preset', dotColor: '#64748b' },
+    ];
+    for (const cmd of loreAI?.commanders || []) {
+      if (!cmd.isEnabled) continue;
+      const prefix = cmd.rankAbbr ? `${cmd.rankAbbr} ` : '';
+      const suffix = cmd.navyName ? ` · ${cmd.navyName}` : '';
+      opts.push({
+        value: String(cmd.commanderId),
+        label: `${prefix}${cmd.name}${suffix}`,
+        dotColor: cmd.navyAccentColor || '#38bdf8',
+      });
+    }
+    return opts;
+  }, [loreAI]);
+
+  const mapOptions = useMemo<GlassSelectOption[]>(() => {
+    const opts: GlassSelectOption[] = [
+      { value: '0', label: 'Dynamic Default Arena', dotColor: '#22d3ee' },
+    ];
+    for (const m of arenaMaps) {
+      opts.push({
+        value: String(m.id),
+        label: `${m.name} (${Math.round(m.width)}×${Math.round(m.height)})`,
+        dotColor: '#fbbf24',
+      });
+    }
+    return opts;
+  }, [arenaMaps]);
+
+  const selectedMap = useMemo(
+    () => arenaMaps.find((m) => m.id === hud.mapId) || null,
+    [arenaMaps, hud.mapId]
+  );
+
   const occupiedCount = hud.seats.filter((s) => s.occupied).length;
   const hasAnyHumanSeated = hud.seats.some((s) => s.occupied && s.kind === SeatKind.Human);
   const canManageSeats = isHost || !hasAnyHumanSeated;
-  const canStart = isHost && occupiedCount >= 2 && status === 'connected';
+  const minPlayers = Math.max(1, config.ruleset.minPlayersToStart || 2);
+  const canStart = isHost && occupiedCount >= minPlayers && status === 'connected';
 
   return (
     <div className="fixed inset-0 w-screen h-screen bg-[#050811] text-slate-100 flex flex-col overflow-hidden select-none">
@@ -89,7 +135,7 @@ export const ArenaLobbyView: React.FC<ArenaLobbyViewProps> = ({
       <header className="shrink-0 px-6 py-3.5 bg-[#070b15]/90 border-b border-white/[0.08] flex items-center justify-between gap-4">
         <div>
           <div className="text-[10px] font-mono uppercase tracking-[0.2em] text-cyan-300">
-            Pure Harvest Economy · First to {config.ruleset.maxResourceMeter.toLocaleString()} RES
+            Dollar Capital Economy · First to ${config.ruleset.maxResourceMeter.toLocaleString()}
           </div>
           <h1 className="font-display text-2xl font-bold uppercase tracking-[0.12em] text-white">
             Space Pirate&apos;s Arena
@@ -124,6 +170,36 @@ export const ArenaLobbyView: React.FC<ArenaLobbyViewProps> = ({
                 <div className="text-xs font-mono text-slate-300">
                   Seats Ready: <strong className="text-cyan-300">{occupiedCount}</strong> / 4
                 </div>
+              </div>
+
+              {/* Arena Map Selector */}
+              <div className="mb-4 p-3 rounded-xl bg-[#070c18]/90 border border-white/[0.08] flex flex-col gap-1.5">
+                <div className="flex items-center justify-between text-[10px] font-mono uppercase text-slate-400">
+                  <span>Arena Map</span>
+                  {selectedMap ? (
+                    <span className="text-amber-300">
+                      {selectedMap.placementCount ?? 0} Landmarks · Max{' '}
+                      {selectedMap.maxFloatingObjects ?? 0} Floaters
+                    </span>
+                  ) : (
+                    <span className="text-cyan-300">Dynamic Spawner</span>
+                  )}
+                </div>
+                {canManageSeats ? (
+                  <GlassSelect
+                    value={String(hud.mapId || 0)}
+                    options={mapOptions}
+                    onChange={(val) => onSetMap(Number(val))}
+                    accent="amber"
+                    size="xs"
+                    title="Select Arena Map"
+                    className="w-full"
+                  />
+                ) : (
+                  <div className="text-xs font-mono font-bold text-white">
+                    {selectedMap ? selectedMap.name : 'Dynamic Default Arena'}
+                  </div>
+                )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
@@ -224,7 +300,8 @@ export const ArenaLobbyView: React.FC<ArenaLobbyViewProps> = ({
                                     idx,
                                     opt.k,
                                     seat.aiDifficulty ?? AIDifficulty.Tactician,
-                                    seat.aiPresetKey
+                                    seat.aiPresetKey,
+                                    opt.k === SeatKind.AI ? seat.aiCommanderId : 0
                                   )
                                 }
                                 className={`py-1 rounded text-[10px] font-mono font-bold uppercase cursor-pointer border ${
@@ -239,40 +316,65 @@ export const ArenaLobbyView: React.FC<ArenaLobbyViewProps> = ({
                           </div>
 
                           {seat.kind === SeatKind.AI && (
-                            <div className="grid grid-cols-2 gap-1.5">
-                              <GlassSelect
-                                value={String(seat.aiDifficulty)}
-                                options={AI_DIFFICULTY_OPTIONS}
-                                onChange={(val) =>
-                                  onConfigureSeat(
-                                    idx,
-                                    SeatKind.AI,
-                                    Number(val) as AIDifficulty,
-                                    seat.aiPresetKey
-                                  )
-                                }
-                                accent="cyan"
-                                size="xs"
-                                title="AI Difficulty"
-                                className="w-full"
-                              />
-                              <GlassSelect
-                                value={seat.aiPresetKey}
-                                options={aiPresetOptions}
-                                onChange={(val) =>
-                                  onConfigureSeat(
-                                    idx,
-                                    SeatKind.AI,
-                                    seat.aiDifficulty,
-                                    val
-                                  )
-                                }
-                                accent="amber"
-                                size="xs"
-                                align="right"
-                                title="AI Fleet Preset"
-                                className="w-full"
-                              />
+                            <div className="flex flex-col gap-1.5">
+                              {aiCommanderOptions.length > 1 && (
+                                <GlassSelect
+                                  value={String(seat.aiCommanderId || 0)}
+                                  options={aiCommanderOptions}
+                                  onChange={(val) =>
+                                    onConfigureSeat(
+                                      idx,
+                                      SeatKind.AI,
+                                      seat.aiDifficulty,
+                                      seat.aiPresetKey,
+                                      Number(val)
+                                    )
+                                  }
+                                  accent="cyan"
+                                  size="xs"
+                                  title="AI Naval Commander"
+                                  className="w-full"
+                                />
+                              )}
+                              {(!seat.aiCommanderId || seat.aiCommanderId <= 0) && (
+                                <div className="grid grid-cols-2 gap-1.5">
+                                  <GlassSelect
+                                    value={String(seat.aiDifficulty)}
+                                    options={AI_DIFFICULTY_OPTIONS}
+                                    onChange={(val) =>
+                                      onConfigureSeat(
+                                        idx,
+                                        SeatKind.AI,
+                                        Number(val) as AIDifficulty,
+                                        seat.aiPresetKey,
+                                        0
+                                      )
+                                    }
+                                    accent="cyan"
+                                    size="xs"
+                                    title="AI Difficulty"
+                                    className="w-full"
+                                  />
+                                  <GlassSelect
+                                    value={seat.aiPresetKey}
+                                    options={aiPresetOptions}
+                                    onChange={(val) =>
+                                      onConfigureSeat(
+                                        idx,
+                                        SeatKind.AI,
+                                        seat.aiDifficulty,
+                                        val,
+                                        0
+                                      )
+                                    }
+                                    accent="amber"
+                                    size="xs"
+                                    align="right"
+                                    title="AI Fleet Preset"
+                                    className="w-full"
+                                  />
+                                </div>
+                              )}
                             </div>
                           )}
 
@@ -287,10 +389,14 @@ export const ArenaLobbyView: React.FC<ArenaLobbyViewProps> = ({
             <div className="pt-4 border-t border-white/[0.08] flex items-center justify-between gap-4">
               <div className="text-xs text-slate-400">
                 Start with{' '}
-                <strong className="text-amber-300">{config.ruleset.startingResource} RES</strong>.
-                Harvest nodes &amp; steal enemy cargo pods. First to{' '}
-                <strong className="text-amber-300">{config.ruleset.maxResourceMeter} RES</strong> or
-                last base standing wins.
+                <strong className="text-amber-300">
+                  ${config.ruleset.startingResource.toLocaleString()}
+                </strong>
+                . Harvest nodes &amp; steal enemy cargo pods. First to{' '}
+                <strong className="text-amber-300">
+                  ${config.ruleset.maxResourceMeter.toLocaleString()}
+                </strong>{' '}
+                or last base standing wins.
               </div>
               <button
                 type="button"

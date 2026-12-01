@@ -2,12 +2,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useSpacePiratesArenaSocket } from '../../hooks/useSpacePiratesArenaSocket';
 import { MatchPhase, WinReason } from '../../parsers/spacePiratesArenaCodec';
+import { MapDefinition, fetchMaps } from '../../services/mapService';
 import {
+  LoreAISnapshot,
   SPAConfigSnapshot,
   SPAPlayerLoadout,
   createSPARoom,
   fetchSPAConfig,
   fetchSPALoadouts,
+  fetchSPALoreAI,
 } from '../../services/spaService';
 import { PlayerSession } from '../../services/walletService';
 import { ArenaDeployDeck } from './ArenaDeployDeck';
@@ -26,6 +29,8 @@ export const SpacePiratesArenaView: React.FC<SpacePiratesArenaViewProps> = ({
 }) => {
   const [config, setConfig] = useState<SPAConfigSnapshot | null>(null);
   const [loadouts, setLoadouts] = useState<SPAPlayerLoadout[]>([]);
+  const [arenaMaps, setArenaMaps] = useState<MapDefinition[]>([]);
+  const [loreAI, setLoreAI] = useState<LoreAISnapshot | null>(null);
   const [selectedLoadoutSlot, setSelectedLoadoutSlot] = useState<number>(1);
   const [error, setError] = useState<string | null>(null);
 
@@ -34,14 +39,22 @@ export const SpacePiratesArenaView: React.FC<SpacePiratesArenaViewProps> = ({
   const [deckHeight, setDeckHeight] = useState<number>(152);
   const deckWrapRef = useRef<HTMLDivElement | null>(null);
 
-  // Bootstrap Arena config, player Arena loadouts, and an initial room
+  // Bootstrap Arena config, player Arena loadouts, Arena maps, Lore AI Commanders, and an initial room
   useEffect(() => {
     let active = true;
-    Promise.all([fetchSPAConfig(), fetchSPALoadouts(), createSPARoom('pve')])
-      .then(([cfg, ld, room]) => {
+    Promise.all([
+      fetchSPAConfig(),
+      fetchSPALoadouts(),
+      createSPARoom('pve'),
+      fetchMaps('arena'),
+      fetchSPALoreAI(false).catch(() => null),
+    ])
+      .then(([cfg, ld, room, maps, lore]) => {
         if (!active) return;
         setConfig(cfg);
         setLoadouts(ld.loadouts);
+        setArenaMaps(maps);
+        setLoreAI(lore);
         if (ld.loadouts.length > 0) {
           setSelectedLoadoutSlot(ld.loadouts[0].slotIndex);
         }
@@ -70,6 +83,7 @@ export const SpacePiratesArenaView: React.FC<SpacePiratesArenaViewProps> = ({
     joinSeat,
     leaveSeat,
     configureSeat,
+    setMap,
     selectLoadout,
     startMatch,
     resetMatch,
@@ -123,6 +137,8 @@ export const SpacePiratesArenaView: React.FC<SpacePiratesArenaViewProps> = ({
         playerId={player.id}
         config={config}
         loadouts={loadouts}
+        arenaMaps={arenaMaps}
+        loreAI={loreAI}
         selectedLoadoutSlot={selectedLoadoutSlot}
         onSelectLoadoutSlot={(slot) => {
           setSelectedLoadoutSlot(slot);
@@ -145,6 +161,7 @@ export const SpacePiratesArenaView: React.FC<SpacePiratesArenaViewProps> = ({
         onJoinSeat={(idx) => joinSeat(player.id, idx, selectedLoadoutSlot)}
         onLeaveSeat={leaveSeat}
         onConfigureSeat={configureSeat}
+        onSetMap={setMap}
         onStartMatch={startMatch}
         onExitToMenu={() => {
           leaveSeat();
@@ -199,7 +216,9 @@ export const SpacePiratesArenaView: React.FC<SpacePiratesArenaViewProps> = ({
             <div className="w-full max-w-lg p-7 rounded-2xl bg-[#070c18]/95 border border-amber-400/60 text-center shadow-2xl">
               <div className="text-xs font-mono uppercase tracking-[0.2em] text-amber-300">
                 {hud.winReason === WinReason.ResourceGoalReached
-                  ? 'Resource Victory Goal Reached'
+                  ? 'Capital Victory Goal Reached'
+                  : hud.winReason === WinReason.TimeLimitReached
+                  ? 'Match Time Limit Reached'
                   : 'Last Commander Standing'}
               </div>
               <h2

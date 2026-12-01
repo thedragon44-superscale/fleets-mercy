@@ -2,13 +2,45 @@ package spacePiratesArena
 
 import (
 	"math"
+	"math/rand"
 
 	"space-tactics-server/internal/db"
 	SpacePiratesArena "space-tactics-server/internal/generated/SpacePiratesArena"
+	"space-tactics-server/internal/models"
 )
 
-// StepAICommanders executes strategic deployment decisions for all AI-controlled seats.
-// 100% fair economy: AI commanders spend strictly from seat.ResourceCurrent and respect the 40-ship cap.
+const openingWindowTicks = 45 * TickRateHz
+
+// effectiveDeployProfile returns the seat's authored AI Commander DeployProfile,
+// or synthesizes a balanced fallback from AIDifficulty for legacy presets/tests.
+func (r *ArenaRoom) effectiveDeployProfile(seat *Seat) models.AIDeployProfile {
+	if seat.AIDeployProfile != nil {
+		return models.NormalizeAIDeployProfile(*seat.AIDeployProfile)
+	}
+	prof := models.DefaultAIDeployProfile()
+	switch seat.AIDifficulty {
+	case SpacePiratesArena.AIDifficultyRecruit:
+		prof.DecisionIntervalSec = 2.3
+		prof.MinHarvesters = 1
+		prof.MaxHarvesters = 2
+		prof.DeployTempo = "swarm_stream"
+	case SpacePiratesArena.AIDifficultyCorsair:
+		prof.DecisionIntervalSec = 0.85
+		prof.MinHarvesters = 2
+		prof.MaxHarvesters = 4
+		prof.DeployTempo = "adaptive"
+		prof.LeaderSuppressionPct = 65
+	default: // Tactician
+		prof.DecisionIntervalSec = 1.4
+		prof.MinHarvesters = 2
+		prof.MaxHarvesters = 3
+		prof.DeployTempo = "adaptive"
+	}
+	return prof
+}
+
+// stepAICommanders executes strategic deployment decisions for all AI-controlled seats.
+// 100% fair economy: AI commanders spend strictly from seat.ResourceCurrent and respect MaxActiveUnitsPerSeat.
 func (r *ArenaRoom) stepAICommanders() {
 	for i := 0; i < MaxSeats; i++ {
 		seat := &r.seats[i]
@@ -19,23 +51,18 @@ func (r *ArenaRoom) stepAICommanders() {
 			continue
 		}
 
-		// Reaction cadence by difficulty
-		var interval uint64
-		switch seat.AIDifficulty {
-		case SpacePiratesArena.AIDifficultyRecruit:
-			interval = 140 // ~2.3s
-		case SpacePiratesArena.AIDifficultyCorsair:
-			interval = 50 // ~0.83s
-		default: // Tactician
-			interval = 85 // ~1.4s
+		profile := r.effectiveDeployProfile(seat)
+		interval := uint64(math.Round(profile.DecisionIntervalSec * TickRateHz))
+		if interval < 15 {
+			interval = 15
 		}
 		seat.NextAIDecision = r.tick + interval
 
-		r.decideAIDeploy(int8(i))
+		r.decideAIDeploy(int8(i), profile)
 	}
 }
 
-func (r *ArenaRoom) decideAIDeploy(seatIdx int8) {
+func (r *ArenaRoom) decideAIDeploy(seatIdx int8, profile models.AIDeployProfile) {
 	seat := &r.seats[seatIdx]
 	activeShips, activeHarvesters := r.countSeatUnits(seatIdx)
 	maxShips := r.config.Ruleset.MaxActiveUnitsPerSeat
@@ -43,126 +70,199 @@ func (r *ArenaRoom) decideAIDeploy(seatIdx int8) {
 		return
 	}
 
-	// Assess tactical situation
+	elapsedTicks := uint64(0)
+	if r.tick > r.matchStartTick {
+		elapsedTicks = r.tick - r.matchStartTick
+	}
+	inOpening := elapsedTicks < openingWindowTicks
+
+	// 1. Assess own Corner Base threat (recent damage OR vitals below BaseDefenseTriggerPct)
 	baseUnderAttack := false
 	if base := r.units[seat.BaseUnitID]; base != nil && !base.IsDestroyed {
 		if r.tick > 0 && r.tick <= base.LastDamagedTick+4*TickRateHz {
 			baseUnderAttack = true
-		}
-	}
-
-	rivalNearVictory := false
-	for i := 0; i < MaxSeats; i++ {
-		if int8(i) == seatIdx {
-			continue
-		}
-		other := &r.seats[i]
-		if other.Occupied && !other.Eliminated && other.ResourceMax > 0 {
-			if float64(other.ResourceCurrent) >= float64(other.ResourceMax)*0.68 {
-				rivalNearVictory = true
-				break
+		} else if profile.BaseDefenseTriggerPct > 0 {
+			maxVitals := base.ShieldBase + base.HullBase
+			if maxVitals > 0 {
+				curPct := ((base.UnifiedShield + base.UnifiedHull) / maxVitals) * 100.0
+				if curPct < float64(profile.BaseDefenseTriggerPct) {
+					baseUnderAttack = true
+				}
 			}
 		}
 	}
 
-	// Race-to-5000 finish: if AI is >= 82% of goal with active harvesters and safe base, STOP spending to clinch victory!
-	if !baseUnderAttack && activeHarvesters >= 2 && seat.ResourceMax > 0 {
-		pct := float64(seat.ResourceCurrent) / float64(seat.ResourceMax)
-		holdThreshold := 0.86
-		if seat.AIDifficulty == SpacePiratesArena.AIDifficultyCorsair {
-			holdThreshold = 0.80
+	// 2. Assess rival leader approaching capital victory threshold
+	rivalNearVictory := false
+	if r.config.Ruleset.EnableCapitalVictory && profile.LeaderSuppressionPct > 0 {
+		thresh := float64(profile.LeaderSuppressionPct) / 100.0
+		for i := 0; i < MaxSeats; i++ {
+			if int8(i) == seatIdx {
+				continue
+			}
+			other := &r.seats[i]
+			if other.Occupied && !other.Eliminated && other.ResourceMax > 0 {
+				if float64(other.ResourceCurrent) >= float64(other.ResourceMax)*thresh {
+					rivalNearVictory = true
+					break
+				}
+			}
 		}
-		if pct >= holdThreshold {
+	}
+
+	// 3. Capital-goal clinch hold: stop spending near the finish line if base is safe and harvesters are working
+	minHoldHarvesters := profile.MinHarvesters
+	if minHoldHarvesters < 1 {
+		minHoldHarvesters = 1
+	}
+	if r.config.Ruleset.EnableCapitalVictory && !baseUnderAttack && activeHarvesters >= minHoldHarvesters && seat.ResourceMax > 0 {
+		pct := float64(seat.ResourceCurrent) / float64(seat.ResourceMax)
+		if pct >= 0.85 {
 			return
 		}
 	}
 
-	// Priority 1: Always maintain a harvester economy (target 2-4 harvesters depending on ship count & difficulty)
-	desiredHarvesters := 2
-	if seat.AIDifficulty == SpacePiratesArena.AIDifficultyTactician {
-		desiredHarvesters = 3
-	} else if seat.AIDifficulty == SpacePiratesArena.AIDifficultyCorsair {
-		desiredHarvesters = 4
+	// 4. Urgent Base Defense override (ignores emergency reserve)
+	if baseUnderAttack {
+		if r.tryDeploySquadByProfile(seatIdx, profile, "escort_harvesters", "skirmish_seek", 0) {
+			return
+		}
+		if combatCls := r.pickAffordableCombatUnit(seatIdx, 0); combatCls != "" {
+			r.deployIndividualUnitLocked(seatIdx, combatCls)
+		}
+		return
 	}
-	if activeHarvesters < desiredHarvesters {
-		if harvCls := r.pickAffordableHarvester(seatIdx); harvCls != "" {
+
+	// 5. Minimum Harvester Guardrail (may dip into emergency reserve to prevent bankruptcy)
+	minHarv := profile.MinHarvesters
+	if inOpening && profile.OpeningDoctrine == "eco_boom" {
+		minHarv = profile.MaxHarvesters
+	}
+	if activeHarvesters < minHarv {
+		if harvCls := r.pickAffordableHarvester(seatIdx, 0); harvCls != "" {
 			if r.deployIndividualUnitLocked(seatIdx, harvCls) {
 				return
 			}
 		}
 	}
 
-	// Priority 2: Urgent base defense
-	if baseUnderAttack {
-		if r.tryDeployAffordableSquad(seatIdx, "escort_harvesters", "skirmish_seek") {
+	// 6. Opening Doctrine (first 45s)
+	if inOpening {
+		switch profile.OpeningDoctrine {
+		case "early_raider":
+			if r.tryDeploySquadByProfile(seatIdx, profile, "raid_harvesters", "skirmish_seek", 0) {
+				return
+			}
+			if combatCls := r.pickAffordableCombatUnit(seatIdx, 0); combatCls != "" {
+				if r.deployIndividualUnitLocked(seatIdx, combatCls) {
+					return
+				}
+			}
+		case "eco_boom":
+			if activeHarvesters < profile.MaxHarvesters {
+				if harvCls := r.pickAffordableHarvester(seatIdx, 0); harvCls != "" {
+					if r.deployIndividualUnitLocked(seatIdx, harvCls) {
+						return
+					}
+				}
+				return
+			}
+		}
+	}
+
+	// 7. Opportunistic Cargo Steal Priority
+	if profile.CargoStealPriority && len(r.world.CargoDrops) > 0 && activeHarvesters < profile.MaxHarvesters {
+		if harvCls := r.pickAffordableHarvester(seatIdx, 0); harvCls != "" {
+			if r.deployIndividualUnitLocked(seatIdx, harvCls) {
+				return
+			}
+		}
+	}
+
+	// 8. Leader Suppression Priority
+	reserve := profile.EmergencyReserveDollars
+	if activeHarvesters >= profile.MaxHarvesters {
+		reserve = reserve / 2
+	}
+	if rivalNearVictory {
+		if r.tryDeploySquadByProfile(seatIdx, profile, "raid_harvesters", "assault_base", 0) {
 			return
 		}
-		if combatCls := r.pickAffordableCombatUnit(seatIdx); combatCls != "" {
-			r.deployIndividualUnitLocked(seatIdx, combatCls)
+		if combatCls := r.pickAffordableCombatUnit(seatIdx, 0); combatCls != "" {
+			if r.deployIndividualUnitLocked(seatIdx, combatCls) {
+				return
+			}
 		}
+	}
+
+	// 9. Scale Economy up to MaxHarvesters when above reserve
+	if activeHarvesters < profile.MaxHarvesters && seat.ResourceCurrent > reserve {
+		if harvCls := r.pickAffordableHarvester(seatIdx, reserve); harvCls != "" {
+			if r.deployIndividualUnitLocked(seatIdx, harvCls) {
+				return
+			}
+		}
+	}
+
+	// 10. Macro Combat Spending by DeployTempo
+	if seat.ResourceCurrent <= reserve {
 		return
 	}
 
-	// Priority 3: Rival near 5,000 or stealable Cargo Drop opportunity -> send raiders or siege!
-	if rivalNearVictory {
-		if len(r.world.CargoDrops) > 0 && activeHarvesters < desiredHarvesters+1 {
-			if harvCls := r.pickAffordableHarvester(seatIdx); harvCls != "" && r.deployIndividualUnitLocked(seatIdx, harvCls) {
-				return
-			}
-		}
-		if r.tryDeployAffordableBattalion(seatIdx, "siege", "vanguard") {
-			return
-		}
-		if r.tryDeployAffordableSquad(seatIdx, "raid_harvesters", "assault_base") {
-			return
-		}
+	prefDoc, fallDoc := "skirmish_seek", "assault_base"
+	if activeShips < 8 {
+		prefDoc, fallDoc = "raid_harvesters", "escort_harvesters"
 	}
 
-	// Priority 4: Battalion push when resource reserve is comfortable (>= 45% of max, unless holding for victory)
-	if seat.ResourceMax > 0 && float64(seat.ResourceCurrent) >= float64(seat.ResourceMax)*0.45 && activeShips <= maxShips-6 {
-		if r.tryDeployAffordableBattalion(seatIdx, "vanguard", "siege") {
+	switch profile.DeployTempo {
+	case "wave_hoarder":
+		// Hold capital until a full squad can be deployed; only fall back to single ships if no squads exist
+		if len(seat.Loadout.Squads) > 0 {
+			r.tryDeploySquadByProfile(seatIdx, profile, prefDoc, fallDoc, reserve)
 			return
 		}
-	}
+		if combatCls := r.pickAffordableCombatUnit(seatIdx, reserve); combatCls != "" {
+			r.deployIndividualUnitLocked(seatIdx, combatCls)
+		}
 
-	// Priority 5: Deploy balanced combat/raid/escort squads while keeping a small harvester-replacement reserve
-	reserve := int32(110)
-	if activeHarvesters >= 2 {
-		reserve = 60
-	}
-	if seat.ResourceCurrent > reserve {
-		if activeShips < 8 {
-			if r.tryDeployAffordableSquad(seatIdx, "raid_harvesters", "escort_harvesters") {
-				return
-			}
-		} else {
-			if r.tryDeployAffordableSquad(seatIdx, "skirmish_seek", "assault_base") {
+	case "swarm_stream":
+		// Spend immediately: cheap squads or continuous stream of individual combat ships
+		if combatCls := r.pickAffordableCombatUnit(seatIdx, reserve); combatCls != "" && (len(seat.Loadout.Squads) == 0 || rand.Float64() < 0.55) {
+			if r.deployIndividualUnitLocked(seatIdx, combatCls) {
 				return
 			}
 		}
-		// Fallback to affordable individual combat ship if squad too pricey
+		r.tryDeploySquadByProfile(seatIdx, profile, prefDoc, fallDoc, reserve)
+
+	default: // "adaptive"
+		if r.tryDeploySquadByProfile(seatIdx, profile, prefDoc, fallDoc, reserve) {
+			return
+		}
 		if activeShips < 6 {
-			if combatCls := r.pickAffordableCombatUnit(seatIdx); combatCls != "" {
+			if combatCls := r.pickAffordableCombatUnit(seatIdx, reserve); combatCls != "" {
 				r.deployIndividualUnitLocked(seatIdx, combatCls)
 			}
 		}
 	}
 }
 
-func (r *ArenaRoom) pickAffordableHarvester(seatIdx int8) string {
+func (r *ArenaRoom) pickAffordableHarvester(seatIdx int8, reserve int32) string {
 	seat := &r.seats[seatIdx]
+	spendable := seat.ResourceCurrent - reserve
+	if spendable <= 0 {
+		return ""
+	}
 	best := ""
 	bestCost := int32(math.MaxInt32)
 
-	// Prefer higher-tier harvesters when resource is plentiful
-	preferRich := seat.ResourceCurrent >= 500
+	preferRich := spendable >= 500
 	if preferRich {
 		bestCost = -1
 	}
 
 	for _, cls := range seat.Loadout.IndividualUnits {
 		cfg, ok := r.config.Units[cls]
-		if !ok || !cfg.IsEnabled || !cfg.IsHarvester || cfg.ResourceCost > seat.ResourceCurrent {
+		if !ok || !cfg.IsEnabled || !cfg.IsHarvester || cfg.ResourceCost > spendable {
 			continue
 		}
 		if preferRich {
@@ -180,8 +280,12 @@ func (r *ArenaRoom) pickAffordableHarvester(seatIdx int8) string {
 	return best
 }
 
-func (r *ArenaRoom) pickAffordableCombatUnit(seatIdx int8) string {
+func (r *ArenaRoom) pickAffordableCombatUnit(seatIdx int8, reserve int32) string {
 	seat := &r.seats[seatIdx]
+	spendable := seat.ResourceCurrent - reserve
+	if spendable <= 0 {
+		return ""
+	}
 	best := ""
 	var bestCost int32 = -1
 	for _, cls := range seat.Loadout.IndividualUnits {
@@ -189,7 +293,7 @@ func (r *ArenaRoom) pickAffordableCombatUnit(seatIdx int8) string {
 		if !ok || !cfg.IsEnabled || cfg.IsBase || cfg.IsHarvester {
 			continue
 		}
-		if cfg.ResourceCost <= seat.ResourceCurrent && cfg.ResourceCost > bestCost {
+		if cfg.ResourceCost <= spendable && cfg.ResourceCost > bestCost {
 			bestCost = cfg.ResourceCost
 			best = cls
 		}
@@ -197,72 +301,70 @@ func (r *ArenaRoom) pickAffordableCombatUnit(seatIdx int8) string {
 	return best
 }
 
-func (r *ArenaRoom) tryDeployAffordableSquad(seatIdx int8, preferredDoctrine, fallbackDoctrine string) bool {
+func (r *ArenaRoom) tryDeploySquadByProfile(
+	seatIdx int8,
+	profile models.AIDeployProfile,
+	preferredDoctrine, fallbackDoctrine string,
+	reserve int32,
+) bool {
 	seat := &r.seats[seatIdx]
+	if len(seat.Loadout.Squads) == 0 {
+		return false
+	}
 	activeShips, _ := r.countSeatUnits(seatIdx)
 	maxShips := r.config.Ruleset.MaxActiveUnitsPerSeat
+	spendable := seat.ResourceCurrent - reserve
+	if spendable <= 0 {
+		return false
+	}
 
-	pick := func(doc string) int {
+	isAffordable := func(sq models.SPASquadComp) bool {
+		if activeShips+len(sq.Units) > maxShips {
+			return false
+		}
+		cost, ok := db.ComputeSPASquadCost(sq, r.config.Units, r.config.Ruleset.SquadCostMultiplier)
+		return ok && cost <= spendable
+	}
+
+	switch profile.SquadRotation {
+	case "sequential":
+		n := len(seat.Loadout.Squads)
+		for offset := 0; offset < n; offset++ {
+			idx := (seat.AISquadCursor + offset) % n
+			sq := seat.Loadout.Squads[idx]
+			if isAffordable(sq) {
+				if r.deploySquadLocked(seatIdx, sq.ID) {
+					seat.AISquadCursor = (idx + 1) % n
+					return true
+				}
+			}
+		}
+		return false
+
+	case "weighted_random":
+		eligible := make([]models.SPASquadComp, 0, len(seat.Loadout.Squads))
 		for _, sq := range seat.Loadout.Squads {
-			if doc != "" && sq.Doctrine != doc {
-				continue
-			}
-			if activeShips+len(sq.Units) > maxShips {
-				continue
-			}
-			cost, ok := db.ComputeSPASquadCost(sq, r.config.Units, r.config.Ruleset.SquadCostMultiplier)
-			if ok && cost <= seat.ResourceCurrent {
-				return sq.ID
+			if isAffordable(sq) {
+				eligible = append(eligible, sq)
 			}
 		}
-		return 0
-	}
+		if len(eligible) == 0 {
+			return false
+		}
+		chosen := eligible[rand.Intn(len(eligible))]
+		return r.deploySquadLocked(seatIdx, chosen.ID)
 
-	if id := pick(preferredDoctrine); id > 0 {
-		return r.deploySquadLocked(seatIdx, id)
-	}
-	if id := pick(fallbackDoctrine); id > 0 {
-		return r.deploySquadLocked(seatIdx, id)
-	}
-	if id := pick(""); id > 0 {
-		return r.deploySquadLocked(seatIdx, id)
-	}
-	return false
-}
-
-func (r *ArenaRoom) tryDeployAffordableBattalion(seatIdx int8, preferredStance, fallbackStance string) bool {
-	seat := &r.seats[seatIdx]
-	activeShips, _ := r.countSeatUnits(seatIdx)
-	maxShips := r.config.Ruleset.MaxActiveUnitsPerSeat
-
-	pick := func(stance string) int {
-		for _, bt := range seat.Loadout.Battalions {
-			if stance != "" && bt.Stance != stance {
-				continue
-			}
-			shipCount := len(bt.Units)
-			if bt.CommandUnit != "" {
-				shipCount++
-			}
-			if activeShips+shipCount > maxShips {
-				continue
-			}
-			cost, ok := db.ComputeSPABattalionCost(bt, r.config.Units, r.config.Ruleset.BattalionCostMultiplier)
-			if ok && cost <= seat.ResourceCurrent {
-				return bt.ID
+	default: // "situational"
+		for _, doc := range []string{preferredDoctrine, fallbackDoctrine, ""} {
+			for _, sq := range seat.Loadout.Squads {
+				if doc != "" && sq.Doctrine != doc {
+					continue
+				}
+				if isAffordable(sq) {
+					return r.deploySquadLocked(seatIdx, sq.ID)
+				}
 			}
 		}
-		return 0
+		return false
 	}
-
-	if id := pick(preferredStance); id > 0 {
-		return r.deployBattalionLocked(seatIdx, id)
-	}
-	if id := pick(fallbackStance); id > 0 {
-		return r.deployBattalionLocked(seatIdx, id)
-	}
-	if id := pick(""); id > 0 {
-		return r.deployBattalionLocked(seatIdx, id)
-	}
-	return false
 }

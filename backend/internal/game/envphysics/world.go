@@ -27,6 +27,15 @@ type World struct {
 	spPoolEntries        []models.SPEnvPoolEntry
 	spModePools          []models.ModeEnvPoolEntry
 	spLegacyClusters     []models.SPClusterVariant
+
+	// Two-layer Arena Map mode (permanent map_env_placements + strict per-map map_env_spawn_pool)
+	isArenaMapMode       bool
+	arenaMapID           int
+	maxFloatingObjects   int
+	floatSpawnInterval   int // ticks between floating replacement spawns
+	floatSpawnCooldown   int
+	mapPoolEntries       []models.MapEnvSpawnPoolEntry
+	allowedTypesByResKey map[string][]string
 }
 
 // NewDynamicWorld creates a dynamic Space Pirates arena hydrated from an immutable snapshot of sp_env_pool & SPCache.
@@ -109,8 +118,116 @@ func NewDynamicWorldForMode(
 		spPoolEntries:        poolSnap,
 		spModePools:          modePoolSnap,
 		spLegacyClusters:     clusterSnap,
+		allowedTypesByResKey: snapshotAllowedObjectTypes(),
 	}
 	w.SeedFromSPPool()
+	return w
+}
+
+func snapshotAllowedObjectTypes() map[string][]string {
+	out := make(map[string][]string)
+	db.SPACache.Mu.RLock()
+	for k, r := range db.SPACache.Resources {
+		if len(r.AllowedObjectTypes) > 0 {
+			out[k] = append([]string(nil), r.AllowedObjectTypes...)
+		}
+	}
+	db.SPACache.Mu.RUnlock()
+	return out
+}
+
+// NewArenaMapWorld creates a two-layer Space Pirate's Arena world:
+//   - Layer 1: Permanent landmarks from map_env_placements (never despawn, never count toward floating cap)
+//   - Layer 2: Strict per-map floating objects from map_env_spawn_pool (0 entries = 0 floating spawns)
+func NewArenaMapWorld(
+	mapID int,
+	fallbackW, fallbackH float64,
+	spaResources map[string]models.SPAResource,
+) *World {
+	if fallbackW <= 0 {
+		fallbackW = 2400.0
+	}
+	if fallbackH <= 0 {
+		fallbackH = 1600.0
+	}
+
+	resSnap := make(map[string]models.SPResource, len(spaResources))
+	allowedTypes := make(map[string][]string, len(spaResources))
+	for k, r := range spaResources {
+		resSnap[k] = models.SPResource{
+			ResourceKey:        r.ResourceKey,
+			EnumCode:           uint8(r.EnumCode),
+			DisplayName:        r.DisplayName,
+			Tier:               r.Tier,
+			HarvesterUnitClass:  r.HarvesterUnitClass,
+			MaxCargoBountyCents: int64(r.MaxCargoValue),
+			SpawnWeight:         r.SpawnWeight,
+			ColorHex:           r.ColorHex,
+		}
+		if len(r.AllowedObjectTypes) > 0 {
+			allowedTypes[k] = append([]string(nil), r.AllowedObjectTypes...)
+		}
+	}
+
+	db.EnvCache.Mu.RLock()
+	bpSnap := make(map[int]models.EnvBlueprint, len(db.EnvCache.Blueprints))
+	for k, v := range db.EnvCache.Blueprints {
+		bpSnap[k] = v
+	}
+	rawMapPool := db.EnvCache.MapSpawnPools[mapID]
+	mapPoolSnap := make([]models.MapEnvSpawnPoolEntry, len(rawMapPool))
+	copy(mapPoolSnap, rawMapPool)
+	db.EnvCache.Mu.RUnlock()
+
+	w := &World{
+		ArenaWidth:           fallbackW,
+		ArenaHeight:          fallbackH,
+		Objects:              make([]*ActiveEnvObject, 0, 16),
+		cometCooldownTicks:   12 * TickRateHz,
+		spFrozen:             true,
+		spResources:          resSnap,
+		spBlueprints:         bpSnap,
+		isArenaMapMode:       true,
+		arenaMapID:           mapID,
+		maxFloatingObjects:   0,
+		floatSpawnInterval:   4 * TickRateHz,
+		mapPoolEntries:       mapPoolSnap,
+		allowedTypesByResKey: allowedTypes,
+	}
+
+	if mapID > 0 {
+		detail, err := db.GetUniversalMapDetail(mapID)
+		if err != nil {
+			log.Printf("⚠️ envphysics: failed to load Arena map #%d: %v", mapID, err)
+		} else {
+			if detail.Width > 0 {
+				w.ArenaWidth = detail.Width
+			}
+			if detail.Height > 0 {
+				w.ArenaHeight = detail.Height
+			}
+			w.maxFloatingObjects = detail.MaxFloatingObjects
+			if w.maxFloatingObjects < 0 {
+				w.maxFloatingObjects = 0
+			}
+			intervalSec := detail.FloatSpawnIntervalSec
+			if intervalSec < 0.5 {
+				intervalSec = 4.0
+			}
+			w.floatSpawnInterval = int(math.Round(intervalSec * float64(TickRateHz)))
+			w.hydratePermanentPlacements(detail, bpSnap, resSnap)
+		}
+	}
+
+	// Seed initial floating objects strictly from map_env_spawn_pool (0 entries -> 0 floaters)
+	for i := 0; i < w.maxFloatingObjects; i++ {
+		if !w.spawnDynamicFromPool(true) {
+			break
+		}
+	}
+
+	log.Printf("🗺️ envphysics: Arena map #%d ready (%.0fx%.0f, %d total objects, maxFloating=%d, poolEntries=%d)",
+		mapID, w.ArenaWidth, w.ArenaHeight, len(w.Objects), w.maxFloatingObjects, len(w.mapPoolEntries))
 	return w
 }
 
@@ -155,9 +272,21 @@ func (w *World) LoadAuthoredMap(mapID int) {
 	resources := db.SPCache.Resources
 	db.SPCache.Mu.RUnlock()
 
+	if w.allowedTypesByResKey == nil {
+		w.allowedTypesByResKey = snapshotAllowedObjectTypes()
+	}
+
+	w.hydratePermanentPlacements(detail, bpMap, resources)
+}
+
+func (w *World) hydratePermanentPlacements(
+	detail *models.UniversalMapDetail,
+	bpMap map[int]models.EnvBlueprint,
+	resources map[string]models.SPResource,
+) {
 	placementIDToObj := make(map[int]*ActiveEnvObject, len(detail.Placements))
 
-	// Pass 1: Instantiate every placed blueprint
+	// Pass 1: Instantiate every placed blueprint as permanent
 	for _, hp := range detail.Placements {
 		var bp models.EnvBlueprint
 		if hp.Blueprint != nil {
@@ -184,6 +313,7 @@ func (w *World) LoadAuthoredMap(mapID int) {
 		obj := &ActiveEnvObject{
 			ID:             w.nextObjectID,
 			BlueprintID:    bp.BlueprintID,
+			IsPermanent:    true,
 			ObjectType:     bp.ObjectType,
 			ObjectTypeCode: ParseObjectType(bp.ObjectType),
 			Center:         Vec2{X: hp.PosX, Y: hp.PosY},
@@ -222,7 +352,7 @@ func (w *World) LoadAuthoredMap(mapID int) {
 	}
 
 	log.Printf("🌌 envphysics: loaded %d universal env objects for map #%d (%.0fx%.0f)",
-		len(w.Objects), mapID, w.ArenaWidth, w.ArenaHeight)
+		len(w.Objects), detail.ID, w.ArenaWidth, w.ArenaHeight)
 }
 
 // HasDynamicObjects reports whether any object in the world moves, spins, orbits,
@@ -385,15 +515,25 @@ func (w *World) StepDynamic() map[uint32]bool {
 
 	driftCount := 0
 	for _, obj := range w.Objects {
-		if obj.ParentObjectID == 0 && obj.Motion.Mode != "transient_transit" && obj.ObjectType != "comet" {
+		if !obj.IsPermanent && obj.ParentObjectID == 0 && obj.Motion.Mode != "transient_transit" && obj.ObjectType != "comet" {
 			driftCount++
 		}
 	}
-	for driftCount < targetCount {
-		if !w.spawnDynamicFromPool(false) {
-			break
+	if w.isArenaMapMode {
+		if driftCount < w.maxFloatingObjects {
+			if w.floatSpawnCooldown > 0 {
+				w.floatSpawnCooldown--
+			} else if w.spawnDynamicFromPool(false) {
+				w.floatSpawnCooldown = w.floatSpawnInterval
+			}
 		}
-		driftCount++
+	} else {
+		for driftCount < targetCount {
+			if !w.spawnDynamicFromPool(false) {
+				break
+			}
+			driftCount++
+		}
 	}
 
 	w.stepCometSpawner()
@@ -413,6 +553,37 @@ type poolCandidate struct {
 }
 
 func (w *World) collectActiveSPPoolCandidates(transientOnly bool) ([]poolCandidate, map[int]models.EnvBlueprint) {
+	// Arena Map Mode: strictly use map_env_spawn_pool for this map_id (0 entries -> 0 spawns).
+	if w.isArenaMapMode {
+		bpMap := w.spBlueprints
+		out := make([]poolCandidate, 0, len(w.mapPoolEntries))
+		for _, e := range w.mapPoolEntries {
+			if !e.IsEnabled {
+				continue
+			}
+			bp, ok := bpMap[e.BlueprintID]
+			if !ok || !bp.IsEnabled || len(bp.Components) == 0 {
+				continue
+			}
+			isTransient := bp.MotionProfile.Mode == "transient_transit" || bp.ObjectType == "comet"
+			if isTransient != transientOnly {
+				continue
+			}
+			out = append(out, poolCandidate{
+				poolID:        e.PoolID,
+				blueprint:     bp,
+				spawnWeight:   e.SpawnWeight,
+				maxConcurrent: e.MaxConcurrent,
+				scaleOverride: e.ScaleOverride,
+				speedMin:      e.SpeedMin,
+				speedMax:      e.SpeedMax,
+				minWraps:      e.MinWraps,
+				maxWraps:      e.MaxWraps,
+			})
+		}
+		return out, bpMap
+	}
+
 	var spPool []models.SPEnvPoolEntry
 	var modePools []models.ModeEnvPoolEntry
 	var bpMap map[int]models.EnvBlueprint
@@ -486,12 +657,15 @@ func (w *World) collectActiveSPPoolCandidates(transientOnly bool) ([]poolCandida
 func (w *World) spawnDynamicFromPool(placeInside bool) bool {
 	cands, bpMap := w.collectActiveSPPoolCandidates(false)
 	if len(cands) == 0 {
+		if w.isArenaMapMode {
+			return false
+		}
 		return w.spawnLegacyClusterFallback(placeInside)
 	}
 
 	activeByPool := make(map[int]int)
 	for _, obj := range w.Objects {
-		if obj.ParentObjectID == 0 {
+		if !obj.IsPermanent && obj.ParentObjectID == 0 {
 			activeByPool[obj.PoolID]++
 		}
 	}
@@ -817,7 +991,7 @@ func (w *World) populateComponents(
 			colorHex = *spec.ColorHex
 		}
 		if spec.IsNode {
-			if rolled, ok := rollResourceForSlot(spec.SlotTier, spec.PinnedResource, resources); ok {
+			if rolled, ok := rollResourceForSlot(obj.ObjectType, spec.SlotTier, spec.PinnedResource, resources, w.allowedTypesByResKey); ok {
 				resKey = rolled.ResourceKey
 				resEnum = rolled.EnumCode
 				if colorHex == "" {
@@ -842,9 +1016,37 @@ func (w *World) populateComponents(
 	}
 }
 
-func rollResourceForSlot(slotTier *string, pinned *string, resources map[string]models.SPResource) (models.SPResource, bool) {
+func isResourceAllowedOnObjectType(resourceKey, objectType string, allowedByRes map[string][]string) bool {
+	if objectType == "asteroid_belt" || objectType == "comet" {
+		return false
+	}
+	if objectType == "" || len(allowedByRes) == 0 {
+		return true
+	}
+	allowed, ok := allowedByRes[resourceKey]
+	if !ok || len(allowed) == 0 {
+		return true
+	}
+	for _, t := range allowed {
+		if t == objectType {
+			return true
+		}
+	}
+	return false
+}
+
+func rollResourceForSlot(
+	objectType string,
+	slotTier *string,
+	pinned *string,
+	resources map[string]models.SPResource,
+	allowedByRes map[string][]string,
+) (models.SPResource, bool) {
+	if objectType == "asteroid_belt" || objectType == "comet" {
+		return models.SPResource{}, false
+	}
 	if pinned != nil && *pinned != "" {
-		if r, ok := resources[*pinned]; ok {
+		if r, ok := resources[*pinned]; ok && isResourceAllowedOnObjectType(r.ResourceKey, objectType, allowedByRes) {
 			return r, true
 		}
 	}
@@ -852,26 +1054,37 @@ func rollResourceForSlot(slotTier *string, pinned *string, resources map[string]
 	if slotTier != nil && *slotTier != "" && *slotTier != "any" {
 		tierFilter = *slotTier
 	}
-	candidates := make([]models.SPResource, 0, len(resources))
-	totalWeight := 0
-	for _, r := range resources {
-		if tierFilter != "" && r.Tier != tierFilter {
-			continue
+
+	pickFrom := func(applyTier bool) (models.SPResource, bool) {
+		candidates := make([]models.SPResource, 0, len(resources))
+		totalWeight := 0
+		for _, r := range resources {
+			if !isResourceAllowedOnObjectType(r.ResourceKey, objectType, allowedByRes) {
+				continue
+			}
+			if applyTier && tierFilter != "" && r.Tier != tierFilter {
+				continue
+			}
+			candidates = append(candidates, r)
+			totalWeight += r.SpawnWeight
 		}
-		candidates = append(candidates, r)
-		totalWeight += r.SpawnWeight
-	}
-	if len(candidates) == 0 || totalWeight <= 0 {
-		return models.SPResource{}, false
-	}
-	pick := rand.Intn(totalWeight)
-	for _, r := range candidates {
-		pick -= r.SpawnWeight
-		if pick < 0 {
-			return r, true
+		if len(candidates) == 0 || totalWeight <= 0 {
+			return models.SPResource{}, false
 		}
+		pick := rand.Intn(totalWeight)
+		for _, r := range candidates {
+			pick -= r.SpawnWeight
+			if pick < 0 {
+				return r, true
+			}
+		}
+		return candidates[0], true
 	}
-	return candidates[0], true
+
+	if r, ok := pickFrom(true); ok {
+		return r, true
+	}
+	return pickFrom(false)
 }
 
 func (w *World) checkWrap(obj *ActiveEnvObject) (wrapped bool, expired bool) {
@@ -882,6 +1095,19 @@ func (w *World) checkWrap(obj *ActiveEnvObject) (wrapped bool, expired bool) {
 	outBottom := obj.Center.Y > w.ArenaHeight+br && obj.Vel.Y > 0
 	if !outLeft && !outRight && !outTop && !outBottom {
 		return false, false
+	}
+	if obj.IsPermanent {
+		if outLeft {
+			obj.Center.X = w.ArenaWidth + br
+		} else if outRight {
+			obj.Center.X = -br
+		}
+		if outTop {
+			obj.Center.Y = w.ArenaHeight + br
+		} else if outBottom {
+			obj.Center.Y = -br
+		}
+		return true, false
 	}
 	if obj.Motion.Mode == "transient_transit" || obj.ObjectType == "comet" || obj.WrapsRemaining <= 0 {
 		return false, true

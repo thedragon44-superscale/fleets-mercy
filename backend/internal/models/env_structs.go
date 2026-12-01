@@ -141,16 +141,42 @@ type HydratedMapPlacement struct {
 	Blueprint *EnvBlueprint `json:"blueprint,omitempty"`
 }
 
+// MapEnvSpawnPoolEntry represents a per-map floating spawn pool entry in map_env_spawn_pool.
+type MapEnvSpawnPoolEntry struct {
+	PoolID        int           `json:"poolId"`
+	MapID         int           `json:"mapId"`
+	BlueprintID   int           `json:"blueprintId"`
+	SpawnWeight   int           `json:"spawnWeight"`
+	MaxConcurrent int           `json:"maxConcurrent"`
+	ScaleOverride *float64      `json:"scaleOverride"`
+	SpeedMin      *float64      `json:"speedMin"`
+	SpeedMax      *float64      `json:"speedMax"`
+	MinWraps      *int          `json:"minWraps"`
+	MaxWraps      *int          `json:"maxWraps"`
+	IsEnabled     bool          `json:"isEnabled"`
+	Blueprint     *EnvBlueprint `json:"blueprint,omitempty"`
+}
+
+// UpdateMapFloatingSettingsRequest is the payload for POST /api/admin/arena/sp/map-floating.
+type UpdateMapFloatingSettingsRequest struct {
+	MapID                 int     `json:"mapId"`
+	MaxFloatingObjects    int     `json:"maxFloatingObjects"`
+	FloatSpawnIntervalSec float64 `json:"floatSpawnIntervalSec"`
+}
+
 // UniversalMapSummary is returned by GET /api/maps for the Map Picker & Universal Map Builder.
 type UniversalMapSummary struct {
-	ID             int       `json:"id"`
-	MapKey         string    `json:"mapKey"`
-	Name           string    `json:"name"`
-	Description    string    `json:"description"`
-	Width          float64   `json:"width"`
-	Height         float64   `json:"height"`
-	PlacementCount int       `json:"placementCount"`
-	UpdatedAt      time.Time `json:"updatedAt"`
+	ID                    int       `json:"id"`
+	MapKey                string    `json:"mapKey"`
+	Name                  string    `json:"name"`
+	Description           string    `json:"description"`
+	MapType               string    `json:"mapType"` // "arena" | "theatre"
+	Width                 float64   `json:"width"`
+	Height                float64   `json:"height"`
+	MaxFloatingObjects    int       `json:"maxFloatingObjects"`
+	FloatSpawnIntervalSec float64   `json:"floatSpawnIntervalSec"`
+	PlacementCount        int       `json:"placementCount"`
+	UpdatedAt             time.Time `json:"updatedAt"`
 }
 
 // UniversalMapDetail is returned by GET /api/map-detail?id=<id> with hydrated blueprint placements.
@@ -160,11 +186,15 @@ type UniversalMapDetail struct {
 }
 
 // SaveUniversalMapRequest is the atomic payload for POST /api/maps.
+// Floating settings are optional pointers so Map Composer saves do not overwrite SPA Admin tuning.
 type SaveUniversalMapRequest struct {
-	ID          *int              `json:"id"`
-	Name        string            `json:"name"`
-	Description string            `json:"description"`
-	Width       float64           `json:"width"`
-	Height      float64           `json:"height"`
-	Placements  []MapEnvPlacement `json:"placements"`
+	ID                    *int              `json:"id"`
+	Name                  string            `json:"name"`
+	Description           string            `json:"description"`
+	MapType               string            `json:"mapType"` // "arena" | "theatre"
+	Width                 float64           `json:"width"`
+	Height                float64           `json:"height"`
+	MaxFloatingObjects    *int              `json:"maxFloatingObjects,omitempty"`
+	FloatSpawnIntervalSec *float64          `json:"floatSpawnIntervalSec,omitempty"`
+	Placements            []MapEnvPlacement `json:"placements"`
 }

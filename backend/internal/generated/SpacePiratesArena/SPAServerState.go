@@ -309,8 +309,32 @@ func (rcv *SPAServerState) EnvObjectsLength() int {
 	return 0
 }
 
+func (rcv *SPAServerState) MapId() int32 {
+	o := flatbuffers.UOffsetT(rcv._tab.Offset(42))
+	if o != 0 {
+		return rcv._tab.GetInt32(o + rcv._tab.Pos)
+	}
+	return 0
+}
+
+func (rcv *SPAServerState) MutateMapId(n int32) bool {
+	return rcv._tab.MutateInt32Slot(42, n)
+}
+
+func (rcv *SPAServerState) MatchTimeRemainingSec() float32 {
+	o := flatbuffers.UOffsetT(rcv._tab.Offset(44))
+	if o != 0 {
+		return rcv._tab.GetFloat32(o + rcv._tab.Pos)
+	}
+	return 0.0
+}
+
+func (rcv *SPAServerState) MutateMatchTimeRemainingSec(n float32) bool {
+	return rcv._tab.MutateFloat32Slot(44, n)
+}
+
 func SPAServerStateStart(builder *flatbuffers.Builder) {
-	builder.StartObject(19)
+	builder.StartObject(21)
 }
 func SPAServerStateAddTick(builder *flatbuffers.Builder, tick uint64) {
 	builder.PrependUint64Slot(0, tick, 0)
@@ -389,6 +413,12 @@ func SPAServerStateAddEnvObjects(builder *flatbuffers.Builder, envObjects flatbu
 }
 func SPAServerStateStartEnvObjectsVector(builder *flatbuffers.Builder, numElems int) flatbuffers.UOffsetT {
 	return builder.StartVector(4, numElems, 4)
+}
+func SPAServerStateAddMapId(builder *flatbuffers.Builder, mapId int32) {
+	builder.PrependInt32Slot(19, mapId, 0)
+}
+func SPAServerStateAddMatchTimeRemainingSec(builder *flatbuffers.Builder, matchTimeRemainingSec float32) {
+	builder.PrependFloat32Slot(20, matchTimeRemainingSec, 0.0)
 }
 func SPAServerStateEnd(builder *flatbuffers.Builder) flatbuffers.UOffsetT {
 	return builder.EndObject()

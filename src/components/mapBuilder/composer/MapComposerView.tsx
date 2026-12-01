@@ -7,11 +7,13 @@ import {
 } from '../../../services/envService';
 import {
   MapDefinition,
+  MapType,
   deleteUniversalMap,
   fetchMapDetail,
   fetchMaps,
   saveUniversalMap,
 } from '../../../services/mapService';
+import { fetchSPAConfig } from '../../../services/spaService';
 import { MapComposerCanvas } from './MapComposerCanvas';
 import { MapLibraryModal } from './MapLibraryModal';
 import { MapObjectsModal } from './MapObjectsModal';
@@ -38,9 +40,14 @@ export const MapComposerView: React.FC<MapComposerViewProps> = ({
   const [blueprints, setBlueprints] = useState<EnvBlueprint[]>([]);
   const [brushBlueprintId, setBrushBlueprintId] = useState<number | null>(null);
 
+  // Authoritative fixed SPA viewport dimensions (hydrated from /api/arena/sp/config)
+  const [spaArenaWidth, setSpaArenaWidth] = useState<number>(2400);
+  const [spaArenaHeight, setSpaArenaHeight] = useState<number>(1350);
+
   // Active map draft (starts inactive with New Map presets modal open immediately)
   const [hasActiveMap, setHasActiveMap] = useState<boolean>(false);
   const [editingMapId, setEditingMapId] = useState<number | null>(null);
+  const [mapType, setMapType] = useState<MapType>('theatre');
   const [mapName, setMapName] = useState<string>('New Sector');
   const [mapDescription, setMapDescription] = useState<string>('');
   const [arenaW, setArenaW] = useState<number>(12000);
@@ -79,12 +86,20 @@ export const MapComposerView: React.FC<MapComposerViewProps> = ({
   const refreshAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [mapList, bpList] = await Promise.all([fetchMaps(), fetchEnvBlueprints()]);
+      const [mapList, bpList, spaCfg] = await Promise.all([
+        fetchMaps(),
+        fetchEnvBlueprints(),
+        fetchSPAConfig().catch(() => null),
+      ]);
       const safeMaps = mapList || [];
       const safeBps = bpList || [];
       setMaps(safeMaps);
       setBlueprints(safeBps);
       onMapCountChange?.(safeMaps.length);
+      if (spaCfg?.ruleset?.arenaWidth && spaCfg?.ruleset?.arenaHeight) {
+        setSpaArenaWidth(Math.round(spaCfg.ruleset.arenaWidth));
+        setSpaArenaHeight(Math.round(spaCfg.ruleset.arenaHeight));
+      }
       setBrushBlueprintId((prev) =>
         prev !== null && safeBps.some((b) => b.blueprintId === prev)
           ? prev
@@ -101,23 +116,28 @@ export const MapComposerView: React.FC<MapComposerViewProps> = ({
     refreshAll();
   }, [refreshAll, blueprintRevision]);
 
-  const handleCreateNewMap = useCallback((width: number, height: number, defaultName = 'New Sector') => {
-    setHasActiveMap(true);
-    setEditingMapId(null);
-    setMapName(defaultName);
-    setMapDescription('');
-    setArenaW(Math.max(800, width));
-    setArenaH(Math.max(800, height));
-    setPlacements([]);
-    setSelectedIdx(null);
-    setNewMapModalOpen(false);
-    setLibraryModalOpen(false);
-    setPropertiesOpen(true);
-    setObjectsModalOpen(true);
-    setDirty(true);
-    setStatusMsg(null);
-    setErrorMsg(null);
-  }, []);
+  const handleCreateNewMap = useCallback(
+    (type: MapType, width: number, height: number, defaultName = 'New Sector') => {
+      const isArena = type === 'arena';
+      setHasActiveMap(true);
+      setEditingMapId(null);
+      setMapType(type);
+      setMapName(defaultName);
+      setMapDescription('');
+      setArenaW(isArena ? spaArenaWidth : Math.max(800, width));
+      setArenaH(isArena ? spaArenaHeight : Math.max(800, height));
+      setPlacements([]);
+      setSelectedIdx(null);
+      setNewMapModalOpen(false);
+      setLibraryModalOpen(false);
+      setPropertiesOpen(true);
+      setObjectsModalOpen(true);
+      setDirty(true);
+      setStatusMsg(null);
+      setErrorMsg(null);
+    },
+    [spaArenaWidth, spaArenaHeight]
+  );
 
   const loadMapIntoEditor = useCallback(async (mapId: number) => {
     setErrorMsg(null);
@@ -128,8 +148,10 @@ export const MapComposerView: React.FC<MapComposerViewProps> = ({
         setErrorMsg(`Map #${mapId} could not be loaded.`);
         return;
       }
+      const resolvedType: MapType = detail.mapType === 'arena' ? 'arena' : 'theatre';
       setHasActiveMap(true);
       setEditingMapId(detail.id);
+      setMapType(resolvedType);
       setMapName(detail.name || `Map #${detail.id}`);
       setMapDescription(detail.description || '');
       setArenaW(detail.width > 0 ? detail.width : 12000);
@@ -271,8 +293,9 @@ export const MapComposerView: React.FC<MapComposerViewProps> = ({
         id: editingMapId,
         name: trimmedName,
         description: mapDescription.trim(),
-        width: Math.max(400, arenaW),
-        height: Math.max(400, arenaH),
+        mapType,
+        width: mapType === 'arena' ? spaArenaWidth : Math.max(400, arenaW),
+        height: mapType === 'arena' ? spaArenaHeight : Math.max(400, arenaH),
         placements: payloadPlacements,
       });
 
@@ -323,6 +346,7 @@ export const MapComposerView: React.FC<MapComposerViewProps> = ({
       <MapComposerCanvas
         hasActiveMap={hasActiveMap}
         editingMapId={editingMapId}
+        mapType={mapType}
         mapName={mapName}
         arenaW={arenaW}
         arenaH={arenaH}
@@ -374,6 +398,7 @@ export const MapComposerView: React.FC<MapComposerViewProps> = ({
             zIndex={zIndexFor('properties')}
             onFocus={() => bringToFront('properties')}
             editingMapId={editingMapId}
+            mapType={mapType}
             mapName={mapName}
             mapDescription={mapDescription}
             arenaW={arenaW}
@@ -394,6 +419,7 @@ export const MapComposerView: React.FC<MapComposerViewProps> = ({
               setStatusMsg(null);
             }}
             onChangeArenaSize={(w, h) => {
+              if (mapType === 'arena') return;
               setArenaW(w);
               setArenaH(h);
               setDirty(true);
@@ -432,6 +458,8 @@ export const MapComposerView: React.FC<MapComposerViewProps> = ({
       <NewMapModal
         isOpen={newMapModalOpen}
         savedCount={maps.length}
+        spaArenaWidth={spaArenaWidth}
+        spaArenaHeight={spaArenaHeight}
         onCreateMap={handleCreateNewMap}
         onOpenLibrary={() => {
           setNewMapModalOpen(false);

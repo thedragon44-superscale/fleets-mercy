@@ -161,8 +161,13 @@ losses():number {
   return offset ? this.bb!.readUint16(this.bb_pos + offset) : 0;
 }
 
+aiCommanderId():number {
+  const offset = this.bb!.__offset(this.bb_pos, 56);
+  return offset ? this.bb!.readInt32(this.bb_pos + offset) : 0;
+}
+
 static startSPASeatState(builder:flatbuffers.Builder) {
-  builder.startObject(26);
+  builder.startObject(27);
 }
 
 static addSeatIndex(builder:flatbuffers.Builder, seatIndex:number) {
@@ -269,12 +274,16 @@ static addLosses(builder:flatbuffers.Builder, losses:number) {
   builder.addFieldInt16(25, losses, 0);
 }
 
+static addAiCommanderId(builder:flatbuffers.Builder, aiCommanderId:number) {
+  builder.addFieldInt32(26, aiCommanderId, 0);
+}
+
 static endSPASeatState(builder:flatbuffers.Builder):flatbuffers.Offset {
   const offset = builder.endObject();
   return offset;
 }
 
-static createSPASeatState(builder:flatbuffers.Builder, seatIndex:number, kind:SeatKind, occupied:boolean, playerId:number, usernameOffset:flatbuffers.Offset, aiDifficulty:AIDifficulty, aiPresetKeyOffset:flatbuffers.Offset, loadoutSlot:number, loadoutNameOffset:flatbuffers.Offset, resourceCurrent:number, resourceMax:number, inTransitCargo:number, baseShield:number, baseShieldMax:number, baseHull:number, baseHullMax:number, baseAlive:boolean, eliminated:boolean, eliminationReason:EliminationReason, activeUnitCount:number, activeHarvesterCount:number, minDeployCost:number, totalHarvested:number, totalStolen:number, kills:number, losses:number):flatbuffers.Offset {
+static createSPASeatState(builder:flatbuffers.Builder, seatIndex:number, kind:SeatKind, occupied:boolean, playerId:number, usernameOffset:flatbuffers.Offset, aiDifficulty:AIDifficulty, aiPresetKeyOffset:flatbuffers.Offset, loadoutSlot:number, loadoutNameOffset:flatbuffers.Offset, resourceCurrent:number, resourceMax:number, inTransitCargo:number, baseShield:number, baseShieldMax:number, baseHull:number, baseHullMax:number, baseAlive:boolean, eliminated:boolean, eliminationReason:EliminationReason, activeUnitCount:number, activeHarvesterCount:number, minDeployCost:number, totalHarvested:number, totalStolen:number, kills:number, losses:number, aiCommanderId:number):flatbuffers.Offset {
   SPASeatState.startSPASeatState(builder);
   SPASeatState.addSeatIndex(builder, seatIndex);
   SPASeatState.addKind(builder, kind);
@@ -302,6 +311,7 @@ static createSPASeatState(builder:flatbuffers.Builder, seatIndex:number, kind:Se
   SPASeatState.addTotalStolen(builder, totalStolen);
   SPASeatState.addKills(builder, kills);
   SPASeatState.addLosses(builder, losses);
+  SPASeatState.addAiCommanderId(builder, aiCommanderId);
   return SPASeatState.endSPASeatState(builder);
 }
 }

@@ -1,6 +1,7 @@
 // src/services/envService.ts
 import { API_BASE_URL } from '../config';
 import { ClusterSlotTier } from './clusterService';
+import { getAuthHeaders } from './walletService';
 
 export type EnvObjectType =
   | 'major_world'
@@ -457,5 +458,67 @@ export async function deleteSPEnvPoolEntry(poolId: number): Promise<{ success: b
     { method: 'DELETE' }
   );
   if (!res.ok) throw new Error(await readErr(res, 'Failed to delete Space Pirates pool entry'));
+  return await res.json();
+}
+
+// --- PER-MAP FLOATING SPAWN POOL (map_env_spawn_pool) ---
+
+export interface MapEnvSpawnPoolEntry {
+  poolId: number;
+  mapId: number;
+  blueprintId: number;
+  spawnWeight: number;
+  maxConcurrent: number;
+  scaleOverride: number | null;
+  speedMin: number | null;
+  speedMax: number | null;
+  minWraps: number | null;
+  maxWraps: number | null;
+  isEnabled: boolean;
+  blueprint?: EnvBlueprint;
+}
+
+export async function fetchMapEnvSpawnPool(mapId: number): Promise<MapEnvSpawnPoolEntry[]> {
+  const res = await fetch(
+    `${API_BASE_URL}/api/admin/arena/sp/map-pool?mapId=${encodeURIComponent(mapId)}`,
+    { headers: getAuthHeaders() }
+  );
+  if (!res.ok) throw new Error(await readErr(res, 'Failed to fetch map floating spawn pool'));
+  const data = await res.json();
+  return Array.isArray(data) ? (data as MapEnvSpawnPoolEntry[]) : [];
+}
+
+export async function saveMapEnvSpawnPoolEntry(
+  entry: Omit<MapEnvSpawnPoolEntry, 'poolId' | 'blueprint'> & { poolId?: number }
+): Promise<{ success: boolean; poolId: number }> {
+  const res = await fetch(`${API_BASE_URL}/api/admin/arena/sp/map-pool`, {
+    method: 'POST',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(entry),
+  });
+  if (!res.ok) throw new Error(await readErr(res, 'Failed to save map floating spawn pool entry'));
+  return await res.json();
+}
+
+export async function deleteMapEnvSpawnPoolEntry(poolId: number): Promise<{ success: boolean }> {
+  const res = await fetch(
+    `${API_BASE_URL}/api/admin/arena/sp/map-pool?id=${encodeURIComponent(poolId)}`,
+    { method: 'DELETE', headers: getAuthHeaders() }
+  );
+  if (!res.ok) throw new Error(await readErr(res, 'Failed to delete map floating spawn pool entry'));
+  return await res.json();
+}
+
+export async function updateMapFloatingSettings(
+  mapId: number,
+  maxFloatingObjects: number,
+  floatSpawnIntervalSec: number
+): Promise<{ success: boolean }> {
+  const res = await fetch(`${API_BASE_URL}/api/admin/arena/sp/map-floating`, {
+    method: 'POST',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ mapId, maxFloatingObjects, floatSpawnIntervalSec }),
+  });
+  if (!res.ok) throw new Error(await readErr(res, 'Failed to update map floating settings'));
   return await res.json();
 }

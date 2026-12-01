@@ -32,27 +32,31 @@ func NewUniformVitals(base float64) QuadrantVitals {
 }
 
 type Seat struct {
-	SeatIndex         int8
-	Kind              SpacePiratesArena.SeatKind
-	Occupied          bool
-	Conn              *websocket.Conn
-	PlayerID          int
-	Username          string
-	AIDifficulty      SpacePiratesArena.AIDifficulty
-	AIPresetKey       string
-	LoadoutSlot       uint8
-	Loadout           models.SPAPlayerLoadout
-	ResourceCurrent   int32
-	ResourceMax       int32
-	MinDeployCost     int32
-	BaseUnitID        string
-	BaseAlive         bool
-	Eliminated        bool
-	EliminationReason SpacePiratesArena.EliminationReason
-	DeployCooldown    int
-	NextAIDecision    uint64
-	Milestone75Sent   bool
-	Milestone90Sent   bool
+	SeatIndex           int8
+	Kind                SpacePiratesArena.SeatKind
+	Occupied            bool
+	Conn                *websocket.Conn
+	PlayerID            int
+	Username            string
+	AIDifficulty        SpacePiratesArena.AIDifficulty
+	AIPresetKey         string
+	AICommanderID       int
+	AIDeployProfile     *models.AIDeployProfile
+	AISquadCursor       int
+	LoadoutSlot         uint8
+	Loadout             models.SPAPlayerLoadout
+	ResourceCurrent     int32
+	ResourceMax         int32
+	PassiveCapitalAccum float64
+	MinDeployCost       int32
+	BaseUnitID          string
+	BaseAlive           bool
+	Eliminated          bool
+	EliminationReason   SpacePiratesArena.EliminationReason
+	DeployCooldown      int
+	NextAIDecision      uint64
+	Milestone75Sent     bool
+	Milestone90Sent     bool
 
 	// Match statistics
 	TotalHarvested int32

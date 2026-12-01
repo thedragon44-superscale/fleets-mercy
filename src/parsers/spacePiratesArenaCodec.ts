@@ -165,6 +165,7 @@ export interface SPASeatSnapshot {
   totalStolen: number;
   kills: number;
   losses: number;
+  aiCommanderId: number;
 }
 
 export interface SPAArenaEventSnapshot {
@@ -191,6 +192,8 @@ export interface SPAServerStateSnapshot {
   arenaHeight: number;
   maxResourceMeter: number;
   maxActiveUnitsPerSeat: number;
+  mapId: number;
+  matchTimeRemainingSec: number;
   units: SPAUnitSnapshot[];
   projectiles: SPAProjectileSnapshot[];
   cryoClouds: SPACryoCloudSnapshot[];
@@ -210,6 +213,8 @@ export interface SPAClientActionParams {
   loadoutSlot?: number;
   unitType?: string;
   compId?: number;
+  mapId?: number;
+  aiCommanderId?: number;
 }
 
 // Reusable FlatBuffers accessor objects (zero per-frame wrapper allocations at 60Hz)
@@ -376,6 +381,7 @@ export function decodeSPAServerState(
         totalStolen: s.totalStolen(),
         kills: s.kills(),
         losses: s.losses(),
+        aiCommanderId: s.aiCommanderId(),
       };
     }
 
@@ -456,6 +462,8 @@ export function decodeSPAServerState(
       arenaHeight: state.arenaHeight(),
       maxResourceMeter: state.maxResourceMeter(),
       maxActiveUnitsPerSeat: state.maxActiveUnitsPerSeat(),
+      mapId: state.mapId(),
+      matchTimeRemainingSec: state.matchTimeRemainingSec(),
       units,
       projectiles,
       cryoClouds,
@@ -507,6 +515,12 @@ export function encodeSPAClientAction(
   if (params.compId !== undefined) {
     SPAClientAction.addCompId(builder, params.compId);
   }
+  if (params.mapId !== undefined) {
+    SPAClientAction.addMapId(builder, params.mapId);
+  }
+  if (params.aiCommanderId !== undefined) {
+    SPAClientAction.addAiCommanderId(builder, params.aiCommanderId);
+  }
 
   const root = SPAClientAction.endSPAClientAction(builder);
   builder.finish(root);
@@ -536,7 +550,8 @@ export function encodeSPAConfigureSeat(
   seatIndex: number,
   seatKind: SeatKind,
   aiDifficulty: AIDifficulty = AIDifficulty.Tactician,
-  aiPresetKey = ''
+  aiPresetKey = '',
+  aiCommanderId = 0
 ): Uint8Array<ArrayBuffer> {
   return encodeSPAClientAction({
     action: ClientActionType.ConfigureSeat,
@@ -544,6 +559,14 @@ export function encodeSPAConfigureSeat(
     seatKind,
     aiDifficulty,
     aiPresetKey,
+    aiCommanderId,
+  });
+}
+
+export function encodeSPASetMap(mapId: number): Uint8Array<ArrayBuffer> {
+  return encodeSPAClientAction({
+    action: ClientActionType.SetMap,
+    mapId,
   });
 }
 

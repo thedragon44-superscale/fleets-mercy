@@ -10,18 +10,21 @@ const (
 	WinReasonNone                  WinReason = 0
 	WinReasonResourceGoalReached   WinReason = 1
 	WinReasonLastCommanderStanding WinReason = 2
+	WinReasonTimeLimitReached      WinReason = 3
 )
 
 var EnumNamesWinReason = map[WinReason]string{
 	WinReasonNone:                  "None",
 	WinReasonResourceGoalReached:   "ResourceGoalReached",
 	WinReasonLastCommanderStanding: "LastCommanderStanding",
+	WinReasonTimeLimitReached:      "TimeLimitReached",
 }
 
 var EnumValuesWinReason = map[string]WinReason{
 	"None":                  WinReasonNone,
 	"ResourceGoalReached":   WinReasonResourceGoalReached,
 	"LastCommanderStanding": WinReasonLastCommanderStanding,
+	"TimeLimitReached":      WinReasonTimeLimitReached,
 }
 
 func (v WinReason) String() string {

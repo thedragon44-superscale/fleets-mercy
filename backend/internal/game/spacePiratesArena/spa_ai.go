@@ -139,10 +139,18 @@ func stepBaseAI(u *Unit, units map[string]*Unit, world *WorldState, ruleset mode
 		}
 	}
 
+	if !ruleset.BasePointDefenseEnabled {
+		u.AIState = "HOLD"
+		return
+	}
+
 	var target *Unit
 	bestDist := u.ProjectileRange
 	if bestDist <= 0 {
 		bestDist = baseAggroRange
+	}
+	if ruleset.BaseSafeZoneRadius > bestDist {
+		bestDist = ruleset.BaseSafeZoneRadius
 	}
 	for _, other := range units {
 		if other == nil || other.IsDestroyed || other.SeatIndex == u.SeatIndex || other.IsBase {
@@ -220,6 +228,10 @@ func stepHarvesterAI(
 			distHome := math.Hypot(homePos.X-u.Pos.X, homePos.Y-u.Pos.Y)
 			if distHome <= offloadRadius {
 				delivered := u.CargoHeld
+				isFullLoad := u.CargoCapacity > 0 && delivered >= u.CargoCapacity
+				if isFullLoad && ruleset.FullCargoOffloadBonusPct > 0 {
+					delivered = int32(math.Round(float64(delivered) * (1.0 + ruleset.FullCargoOffloadBonusPct)))
+				}
 				stolen := u.CarryingStolen
 				resType := u.ResourceType
 				u.CargoHeld = 0
@@ -343,10 +355,15 @@ func stepHarvesterAI(
 
 		ratePerSec := float64(u.HarvestRatePerSec)
 		if ratePerSec <= 0 {
-			ratePerSec = 30.0
+			ratePerSec = 10.0
 		}
 		if resCfg, ok := resources[targetNode.ResourceKey]; ok {
-			ratePerSec = (ratePerSec + float64(resCfg.YieldPerSec)) * 0.5
+			if resCfg.DollarValuePerUnit > 0 {
+				// Scale admin-configured resource dollar value by harvester extraction speed (10 = 1.0x baseline)
+				ratePerSec = float64(resCfg.DollarValuePerUnit) * (ratePerSec / 10.0)
+			} else {
+				ratePerSec = (ratePerSec + float64(resCfg.YieldPerSec)) * 0.5
+			}
 			if resCfg.HarvesterUnitClass != u.UnitType {
 				ratePerSec *= 0.65
 			}

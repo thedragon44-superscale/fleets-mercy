@@ -26,6 +26,8 @@ type ServerStateSnapshot struct {
 	WinReason             SpacePiratesArena.WinReason
 	MaxResourceMeter      int32
 	MaxActiveUnitsPerSeat uint16
+	MapID                 int
+	MatchTimeRemainingSec float32
 	World                 *WorldState
 	Units                 map[string]*Unit
 	Projectiles           []*Projectile
@@ -35,15 +37,17 @@ type ServerStateSnapshot struct {
 
 // DecodedClientAction is the parsed Go representation of an upstream SPAClientAction message.
 type DecodedClientAction struct {
-	Action       SpacePiratesArena.ClientActionType
-	PlayerID     int
-	SeatIndex    int8
-	SeatKind     SpacePiratesArena.SeatKind
-	AIDifficulty SpacePiratesArena.AIDifficulty
-	AIPresetKey  string
-	LoadoutSlot  uint8
-	UnitType     string
-	CompID       uint8
+	Action        SpacePiratesArena.ClientActionType
+	PlayerID      int
+	SeatIndex     int8
+	SeatKind      SpacePiratesArena.SeatKind
+	AIDifficulty  SpacePiratesArena.AIDifficulty
+	AIPresetKey   string
+	LoadoutSlot   uint8
+	UnitType      string
+	CompID        uint8
+	MapID         int
+	AICommanderID int
 }
 
 // Codec reuses a FlatBuffers builder and scratch offset slices to keep 60Hz encoding low-allocation.
@@ -323,6 +327,7 @@ func (c *Codec) EncodeServerState(snap ServerStateSnapshot) []byte {
 		SpacePiratesArena.SPASeatStateAddTotalStolen(b, s.TotalStolen)
 		SpacePiratesArena.SPASeatStateAddKills(b, s.Kills)
 		SpacePiratesArena.SPASeatStateAddLosses(b, s.Losses)
+		SpacePiratesArena.SPASeatStateAddAiCommanderId(b, int32(s.AICommanderID))
 		c.seatOffsets[i] = SpacePiratesArena.SPASeatStateEnd(b)
 	}
 
@@ -378,6 +383,8 @@ func (c *Codec) EncodeServerState(snap ServerStateSnapshot) []byte {
 	SpacePiratesArena.SPAServerStateAddSeats(b, seatsVec)
 	SpacePiratesArena.SPAServerStateAddEvents(b, eventsVec)
 	SpacePiratesArena.SPAServerStateAddEnvObjects(b, envObjsVec)
+	SpacePiratesArena.SPAServerStateAddMapId(b, int32(snap.MapID))
+	SpacePiratesArena.SPAServerStateAddMatchTimeRemainingSec(b, snap.MatchTimeRemainingSec)
 	root := SpacePiratesArena.SPAServerStateEnd(b)
 	b.Finish(root)
 
@@ -414,22 +421,25 @@ func DecodeClientAction(payload []byte) (DecodedClientAction, error) {
 			SpacePiratesArena.ClientActionTypeDeployUnit,
 			SpacePiratesArena.ClientActionTypeDeploySquad,
 			SpacePiratesArena.ClientActionTypeDeployBattalion,
-			SpacePiratesArena.ClientActionTypeResetMatch:
+			SpacePiratesArena.ClientActionTypeResetMatch,
+			SpacePiratesArena.ClientActionTypeSetMap:
 		default:
 			parseErr = fmt.Errorf("%w: %d", ErrUnknownClientAction, act)
 			return
 		}
 
 		decoded = DecodedClientAction{
-			Action:       act,
-			PlayerID:     int(msg.PlayerId()),
-			SeatIndex:    msg.SeatIndex(),
-			SeatKind:     msg.SeatKind(),
-			AIDifficulty: msg.AiDifficulty(),
-			AIPresetKey:  string(msg.AiPresetKey()),
-			LoadoutSlot:  msg.LoadoutSlot(),
-			UnitType:     string(msg.UnitType()),
-			CompID:       msg.CompId(),
+			Action:        act,
+			PlayerID:      int(msg.PlayerId()),
+			SeatIndex:     msg.SeatIndex(),
+			SeatKind:      msg.SeatKind(),
+			AIDifficulty:  msg.AiDifficulty(),
+			AIPresetKey:   string(msg.AiPresetKey()),
+			LoadoutSlot:   msg.LoadoutSlot(),
+			UnitType:      string(msg.UnitType()),
+			CompID:        msg.CompId(),
+			MapID:         int(msg.MapId()),
+			AICommanderID: int(msg.AiCommanderId()),
 		}
 	}()
 

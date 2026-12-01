@@ -116,18 +116,27 @@ export const SpacePiratesArenaRulesModal: React.FC<SpacePiratesArenaRulesModalPr
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs text-slate-300 leading-relaxed">
                   <div className="p-3.5 rounded-xl glass-recessed flex flex-col gap-1.5">
                     <div className="font-display text-xs font-bold uppercase tracking-wider text-white">
-                      Pure-Harvest Economy &amp; Resource Race
+                      Dollar Capital Economy &amp; Victory Race
                     </div>
                     <p>
                       Commanders start with{' '}
                       <strong className="font-mono text-cyan-300">
-                        {rs.startingResource.toLocaleString()} RES
+                        ${rs.startingResource.toLocaleString()}
                       </strong>{' '}
-                      and race to fill the{' '}
+                      {rs.passiveCapitalPerSec > 0 && (
+                        <>
+                          (+
+                          <strong className="font-mono text-emerald-300">
+                            ${rs.passiveCapitalPerSec}/s
+                          </strong>{' '}
+                          passive drip){' '}
+                        </>
+                      )}
+                      and race to reach{' '}
                       <strong className="font-mono text-emerald-300">
-                        {rs.maxResourceMeter.toLocaleString()} RES
+                        ${rs.maxResourceMeter.toLocaleString()}
                       </strong>{' '}
-                      victory meter via harvesters and stealable dropped cargo pods (TTL{' '}
+                      via harvesters and stealable dropped cargo pods (TTL{' '}
                       <strong className="font-mono text-slate-200">{rs.cargoDropTtlSec}s</strong>).
                       Up to{' '}
                       <strong className="font-mono text-amber-300">
@@ -181,7 +190,11 @@ export const SpacePiratesArenaRulesModal: React.FC<SpacePiratesArenaRulesModalPr
                       drifting celestial objects cycle across the arena with solid cover, gravity,
                       nebula stealth, and rift refraction. Match countdown:{' '}
                       <strong className="font-mono text-slate-200">{rs.countdownSec}s</strong> ·
-                      Deploy cooldown:{' '}
+                      Time limit:{' '}
+                      <strong className="font-mono text-amber-300">
+                        {rs.matchTimeLimitSec > 0 ? `${rs.matchTimeLimitSec}s` : 'Unlimited'}
+                      </strong>{' '}
+                      · Deploy cooldown:{' '}
                       <strong className="font-mono text-slate-200">
                         {rs.deployCooldownTicks} ticks
                       </strong>
@@ -255,7 +268,7 @@ export const SpacePiratesArenaRulesModal: React.FC<SpacePiratesArenaRulesModalPr
                               {u.displayName}
                             </span>
                             <span className="font-mono text-xs font-bold text-cyan-300 shrink-0">
-                              {u.resourceCost} RES
+                              ${u.resourceCost}
                             </span>
                           </div>
                           <div className="text-[10px] font-mono text-slate-400 mt-0.5">
@@ -300,7 +313,7 @@ export const SpacePiratesArenaRulesModal: React.FC<SpacePiratesArenaRulesModalPr
                               </span>
                             </div>
                             <span className="font-mono text-xs font-bold text-cyan-300 shrink-0">
-                              {u.resourceCost} RES
+                              ${u.resourceCost}
                             </span>
                           </div>
                           <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-[10px] font-mono text-slate-400">
@@ -357,7 +370,7 @@ export const SpacePiratesArenaRulesModal: React.FC<SpacePiratesArenaRulesModalPr
                         <th className="px-3.5 py-2">Resource</th>
                         <th className="px-3 py-2">Tier</th>
                         <th className="px-3 py-2">Specialty Harvester</th>
-                        <th className="px-3 py-2 text-right">Yield/s</th>
+                        <th className="px-3 py-2 text-right">$/Unit</th>
                         <th className="px-3 py-2 text-right">Max Cargo</th>
                         <th className="px-3 py-2 text-right">Weight</th>
                       </tr>
@@ -378,16 +391,16 @@ export const SpacePiratesArenaRulesModal: React.FC<SpacePiratesArenaRulesModalPr
                             </span>
                           </td>
                           <td className="px-3 py-2 font-mono text-[10px] uppercase text-slate-400">
-                            {r.tier}
+                            T{r.tierRank || 1} · {r.tier}
                           </td>
                           <td className="px-3 py-2 font-mono text-[11px] text-slate-300">
                             {formatUnitClassName(r.harvesterUnitClass)}
                           </td>
                           <td className="px-3 py-2 text-right font-mono font-bold text-emerald-300">
-                            {r.yieldPerSec}/s
+                            ${r.dollarValuePerUnit || r.yieldPerSec}/u
                           </td>
                           <td className="px-3 py-2 text-right font-mono font-bold text-cyan-300">
-                            {r.maxCargoValue} RES
+                            ${r.maxCargoValue}
                           </td>
                           <td className="px-3 py-2 text-right font-mono text-slate-300">
                             {r.spawnWeight}

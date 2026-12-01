@@ -20,6 +20,7 @@ type EnvConfigCache struct {
 	BlueprintList []models.EnvBlueprint
 	PoolsByMode   map[string][]models.ModeEnvPoolEntry // key: game_mode (e.g. "space_pirates")
 	SPPool        []models.SPEnvPoolEntry              // Dedicated customizable sp_env_pool entries
+	MapSpawnPools map[int][]models.MapEnvSpawnPoolEntry // key: map_id (per-map floating spawn pools)
 }
 
 var EnvCache = &EnvConfigCache{
@@ -27,6 +28,7 @@ var EnvCache = &EnvConfigCache{
 	BlueprintList: make([]models.EnvBlueprint, 0),
 	PoolsByMode:   make(map[string][]models.ModeEnvPoolEntry),
 	SPPool:        make([]models.SPEnvPoolEntry, 0),
+	MapSpawnPools: make(map[int][]models.MapEnvSpawnPoolEntry),
 }
 
 // ComputeEnvBoundingRadius computes the enclosing local radius including all geometry components
@@ -120,15 +122,43 @@ func LoadEnvCache() error {
 		}
 	}
 
+	// Load per-map floating spawn pools (map_env_spawn_pool)
+	mapSpawnPools := make(map[int][]models.MapEnvSpawnPoolEntry)
+	mapPoolCount := 0
+	mpRows, mpErr := Conn.Query(
+		`SELECT pool_id, map_id, blueprint_id, spawn_weight, max_concurrent,
+		        scale_override, speed_min, speed_max, min_wraps, max_wraps, is_enabled
+		 FROM map_env_spawn_pool
+		 ORDER BY map_id ASC, pool_id ASC`,
+	)
+	if mpErr == nil {
+		defer mpRows.Close()
+		for mpRows.Next() {
+			var e models.MapEnvSpawnPoolEntry
+			if scanErr := mpRows.Scan(
+				&e.PoolID, &e.MapID, &e.BlueprintID, &e.SpawnWeight, &e.MaxConcurrent,
+				&e.ScaleOverride, &e.SpeedMin, &e.SpeedMax, &e.MinWraps, &e.MaxWraps, &e.IsEnabled,
+			); scanErr == nil {
+				if bp, ok := bpMap[e.BlueprintID]; ok {
+					bpCopy := bp
+					e.Blueprint = &bpCopy
+				}
+				mapSpawnPools[e.MapID] = append(mapSpawnPools[e.MapID], e)
+				mapPoolCount++
+			}
+		}
+	}
+
 	EnvCache.Mu.Lock()
 	EnvCache.Blueprints = bpMap
 	EnvCache.BlueprintList = blueprints
 	EnvCache.PoolsByMode = poolsByMode
 	EnvCache.SPPool = spPool
+	EnvCache.MapSpawnPools = mapSpawnPools
 	EnvCache.Mu.Unlock()
 
-	log.Printf("🌌 Loaded Universal EnvCache: %d blueprints, %d mode pool entries, %d sp_env_pool entries",
-		len(blueprints), poolCount, len(spPool))
+	log.Printf("🌌 Loaded Universal EnvCache: %d blueprints, %d mode pool entries, %d sp_env_pool entries, %d map_env_spawn_pool entries",
+		len(blueprints), poolCount, len(spPool), mapPoolCount)
 	return nil
 }
 
@@ -551,18 +581,143 @@ func DeleteSPEnvPoolEntry(poolID int) error {
 	return nil
 }
 
+// --- PER-MAP FLOATING SPAWN POOL (map_env_spawn_pool) ---
+
+// GetMapEnvSpawnPool fetches all floating spawn pool entries configured for a specific map_id.
+func GetMapEnvSpawnPool(mapID int) ([]models.MapEnvSpawnPoolEntry, error) {
+	rows, err := Conn.Query(
+		`SELECT pool_id, map_id, blueprint_id, spawn_weight, max_concurrent,
+		        scale_override, speed_min, speed_max, min_wraps, max_wraps, is_enabled
+		 FROM map_env_spawn_pool
+		 WHERE map_id = $1
+		 ORDER BY pool_id ASC`,
+		mapID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	EnvCache.Mu.RLock()
+	bpMap := EnvCache.Blueprints
+	EnvCache.Mu.RUnlock()
+
+	list := make([]models.MapEnvSpawnPoolEntry, 0)
+	for rows.Next() {
+		var e models.MapEnvSpawnPoolEntry
+		if err := rows.Scan(
+			&e.PoolID, &e.MapID, &e.BlueprintID, &e.SpawnWeight, &e.MaxConcurrent,
+			&e.ScaleOverride, &e.SpeedMin, &e.SpeedMax, &e.MinWraps, &e.MaxWraps, &e.IsEnabled,
+		); err != nil {
+			return nil, err
+		}
+		if bp, ok := bpMap[e.BlueprintID]; ok {
+			bpCopy := bp
+			e.Blueprint = &bpCopy
+		}
+		list = append(list, e)
+	}
+	return list, nil
+}
+
+// UpsertMapEnvSpawnPoolEntry inserts or updates a per-map floating spawn pool row and refreshes EnvCache.
+func UpsertMapEnvSpawnPoolEntry(e *models.MapEnvSpawnPoolEntry) (int, error) {
+	if e.MapID <= 0 {
+		return 0, fmt.Errorf("mapId is required")
+	}
+	if e.BlueprintID <= 0 {
+		return 0, fmt.Errorf("blueprintId is required")
+	}
+	if e.SpawnWeight <= 0 {
+		e.SpawnWeight = 10
+	}
+	if e.MaxConcurrent <= 0 {
+		e.MaxConcurrent = 1
+	}
+
+	var id int
+	var err error
+	if e.PoolID > 0 {
+		err = Conn.QueryRow(
+			`UPDATE map_env_spawn_pool
+			 SET blueprint_id = $1, spawn_weight = $2, max_concurrent = $3,
+			     scale_override = $4, speed_min = $5, speed_max = $6,
+			     min_wraps = $7, max_wraps = $8, is_enabled = $9, updated_at = NOW()
+			 WHERE pool_id = $10 AND map_id = $11
+			 RETURNING pool_id`,
+			e.BlueprintID, e.SpawnWeight, e.MaxConcurrent,
+			e.ScaleOverride, e.SpeedMin, e.SpeedMax,
+			e.MinWraps, e.MaxWraps, e.IsEnabled, e.PoolID, e.MapID,
+		).Scan(&id)
+	} else {
+		err = Conn.QueryRow(
+			`INSERT INTO map_env_spawn_pool (
+				map_id, blueprint_id, spawn_weight, max_concurrent,
+				scale_override, speed_min, speed_max, min_wraps, max_wraps, is_enabled
+			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+			RETURNING pool_id`,
+			e.MapID, e.BlueprintID, e.SpawnWeight, e.MaxConcurrent,
+			e.ScaleOverride, e.SpeedMin, e.SpeedMax, e.MinWraps, e.MaxWraps, e.IsEnabled,
+		).Scan(&id)
+	}
+	if err != nil {
+		return 0, err
+	}
+
+	_ = LoadEnvCache()
+	return id, nil
+}
+
+// DeleteMapEnvSpawnPoolEntry deletes a per-map floating spawn pool entry and refreshes EnvCache.
+func DeleteMapEnvSpawnPoolEntry(poolID int) error {
+	_, err := Conn.Exec(`DELETE FROM map_env_spawn_pool WHERE pool_id = $1`, poolID)
+	if err != nil {
+		return err
+	}
+	_ = LoadEnvCache()
+	return nil
+}
+
+// UpdateMapFloatingSettings updates the per-map floating object cap and spawn interval.
+func UpdateMapFloatingSettings(mapID int, maxFloating int, intervalSec float64) error {
+	if mapID <= 0 {
+		return fmt.Errorf("mapId is required")
+	}
+	if maxFloating < 0 {
+		maxFloating = 0
+	}
+	if intervalSec < 0.5 {
+		intervalSec = 0.5
+	}
+	_, err := Conn.Exec(
+		`UPDATE maps
+		 SET max_floating_objects = $1, float_spawn_interval_sec = $2, updated_at = NOW()
+		 WHERE map_id = $3`,
+		maxFloating, intervalSec, mapID,
+	)
+	return err
+}
+
 // --- UNIFIED MAPS & HYDRATED PLACEMENTS CRUD ---
 
-func ListUniversalMaps() ([]models.UniversalMapSummary, error) {
-	rows, err := Conn.Query(
-		`SELECT m.map_id, m.map_key, m.map_name, COALESCE(m.description, ''), m.width, m.height,
-		        COUNT(p.placement_id)::int AS placement_count,
-		        COALESCE(m.updated_at, NOW())
-		 FROM maps m
-		 LEFT JOIN map_env_placements p ON p.map_id = m.map_id
-		 GROUP BY m.map_id, m.map_key, m.map_name, m.description, m.width, m.height, m.updated_at
-		 ORDER BY m.map_id ASC`,
-	)
+func ListUniversalMaps(mapType string) ([]models.UniversalMapSummary, error) {
+	query := `SELECT m.map_id, m.map_key, m.map_name, COALESCE(m.description, ''),
+	                 COALESCE(m.map_type, 'theatre'), m.width, m.height,
+	                 COALESCE(m.max_floating_objects, 6), COALESCE(m.float_spawn_interval_sec, 4.0),
+	                 COUNT(p.placement_id)::int AS placement_count,
+	                 COALESCE(m.updated_at, NOW())
+	          FROM maps m
+	          LEFT JOIN map_env_placements p ON p.map_id = m.map_id`
+	args := make([]interface{}, 0, 1)
+	if mapType == "arena" || mapType == "theatre" {
+		query += ` WHERE m.map_type = $1`
+		args = append(args, mapType)
+	}
+	query += ` GROUP BY m.map_id, m.map_key, m.map_name, m.description, m.map_type, m.width, m.height,
+	                    m.max_floating_objects, m.float_spawn_interval_sec, m.updated_at
+	           ORDER BY m.map_id ASC`
+
+	rows, err := Conn.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -572,7 +727,8 @@ func ListUniversalMaps() ([]models.UniversalMapSummary, error) {
 	for rows.Next() {
 		var m models.UniversalMapSummary
 		if err := rows.Scan(
-			&m.ID, &m.MapKey, &m.Name, &m.Description, &m.Width, &m.Height,
+			&m.ID, &m.MapKey, &m.Name, &m.Description, &m.MapType, &m.Width, &m.Height,
+			&m.MaxFloatingObjects, &m.FloatSpawnIntervalSec,
 			&m.PlacementCount, &m.UpdatedAt,
 		); err != nil {
 			return nil, err
@@ -585,11 +741,19 @@ func ListUniversalMaps() ([]models.UniversalMapSummary, error) {
 func GetUniversalMapDetail(mapID int) (*models.UniversalMapDetail, error) {
 	var detail models.UniversalMapDetail
 	err := Conn.QueryRow(
-		`SELECT map_id, map_key, map_name, COALESCE(description, ''), width, height, COALESCE(updated_at, NOW())
+		`SELECT map_id, map_key, map_name, COALESCE(description, ''),
+		        COALESCE(map_type, 'theatre'), width, height,
+		        COALESCE(max_floating_objects, 6), COALESCE(float_spawn_interval_sec, 4.0),
+		        COALESCE(updated_at, NOW())
 		 FROM maps
 		 WHERE map_id = $1`,
 		mapID,
-	).Scan(&detail.ID, &detail.MapKey, &detail.Name, &detail.Description, &detail.Width, &detail.Height, &detail.UpdatedAt)
+	).Scan(
+		&detail.ID, &detail.MapKey, &detail.Name, &detail.Description,
+		&detail.MapType, &detail.Width, &detail.Height,
+		&detail.MaxFloatingObjects, &detail.FloatSpawnIntervalSec,
+		&detail.UpdatedAt,
+	)
 	if err == sql.ErrNoRows {
 		return nil, sql.ErrNoRows
 	}
@@ -622,6 +786,30 @@ func GetUniversalMapDetail(mapID int) (*models.UniversalMapDetail, error) {
 
 // SaveUniversalMap atomically creates/updates a map and replaces its map_env_placements with 2-pass parent resolution.
 func SaveUniversalMap(req models.SaveUniversalMapRequest) (*models.UniversalMapDetail, error) {
+	mapType := req.MapType
+	if mapType != "arena" && mapType != "theatre" {
+		mapType = "theatre"
+	}
+
+	if mapType == "arena" {
+		// Lock Arena maps server-side to the authoritative SPA viewport dimensions
+		SPACache.Mu.RLock()
+		spaW := SPACache.Ruleset.ArenaWidth
+		spaH := SPACache.Ruleset.ArenaHeight
+		SPACache.Mu.RUnlock()
+
+		if spaW <= 0 || spaH <= 0 {
+			SPCache.Mu.RLock()
+			spaW = SPCache.Ruleset.ArenaWidth
+			spaH = SPCache.Ruleset.ArenaHeight
+			SPCache.Mu.RUnlock()
+		}
+		if spaW > 0 && spaH > 0 {
+			req.Width = spaW
+			req.Height = spaH
+		}
+	}
+
 	if req.Width <= 0 {
 		req.Width = 12000
 	}
@@ -640,9 +828,13 @@ func SaveUniversalMap(req models.SaveUniversalMapRequest) (*models.UniversalMapD
 		mapID = *req.ID
 		_, err = tx.Exec(
 			`UPDATE maps
-			 SET map_name = $1, description = $2, width = $3, height = $4, updated_at = NOW()
-			 WHERE map_id = $5`,
-			req.Name, req.Description, req.Width, req.Height, mapID,
+			 SET map_name = $1, description = $2, map_type = $3, width = $4, height = $5,
+			     max_floating_objects = COALESCE($6, max_floating_objects),
+			     float_spawn_interval_sec = COALESCE($7, float_spawn_interval_sec),
+			     updated_at = NOW()
+			 WHERE map_id = $8`,
+			req.Name, req.Description, mapType, req.Width, req.Height,
+			req.MaxFloatingObjects, req.FloatSpawnIntervalSec, mapID,
 		)
 		if err != nil {
 			return nil, err
@@ -651,12 +843,23 @@ func SaveUniversalMap(req models.SaveUniversalMapRequest) (*models.UniversalMapD
 			return nil, err
 		}
 	} else {
+		maxFloat := 6
+		if req.MaxFloatingObjects != nil && *req.MaxFloatingObjects >= 0 {
+			maxFloat = *req.MaxFloatingObjects
+		}
+		floatInt := 4.0
+		if req.FloatSpawnIntervalSec != nil && *req.FloatSpawnIntervalSec >= 0.5 {
+			floatInt = *req.FloatSpawnIntervalSec
+		}
 		mapKey := "umap_" + strconv.FormatInt(time.Now().UnixNano(), 36)
 		err = tx.QueryRow(
-			`INSERT INTO maps (map_key, map_name, description, width, height, updated_at)
-			 VALUES ($1, $2, $3, $4, $5, NOW())
+			`INSERT INTO maps (
+				map_key, map_name, description, map_type, width, height,
+				max_floating_objects, float_spawn_interval_sec, updated_at
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())
 			 RETURNING map_id`,
-			mapKey, req.Name, req.Description, req.Width, req.Height,
+			mapKey, req.Name, req.Description, mapType, req.Width, req.Height,
+			maxFloat, floatInt,
 		).Scan(&mapID)
 		if err != nil {
 			return nil, err
@@ -713,5 +916,9 @@ func SaveUniversalMap(req models.SaveUniversalMapRequest) (*models.UniversalMapD
 
 func DeleteUniversalMap(mapID int) error {
 	_, err := Conn.Exec(`DELETE FROM maps WHERE map_id = $1`, mapID)
-	return err
+	if err != nil {
+		return err
+	}
+	_ = LoadEnvCache()
+	return nil
 }

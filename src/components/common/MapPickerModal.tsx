@@ -37,7 +37,7 @@ export const MapPickerModal: React.FC<MapPickerModalProps> = ({
 
   const loadMaps = () => {
     setLoading(true);
-    fetchMaps()
+    fetchMaps('theatre')
       .then((data) => {
         setMaps(data);
         if (data.length > 0) {
@@ -64,8 +64,8 @@ export const MapPickerModal: React.FC<MapPickerModalProps> = ({
         subtitle={
           subtitle ||
           (isTdm
-            ? 'Select Battle Sector · PostgreSQL Universal Maps'
-            : 'Select Operational Sector · 60Hz Tactical Laboratory')
+            ? 'Select Theatre Map · PostgreSQL Universal Maps'
+            : 'Select Theatre Map · 60Hz Tactical Laboratory')
         }
         accent={isCyanAccent ? 'cyan' : 'amber'}
         icon={<IconMap size={18} />}
@@ -108,24 +108,23 @@ export const MapPickerModal: React.FC<MapPickerModalProps> = ({
                     isCyanAccent ? 'text-cyan-300' : 'text-amber-300'
                   }`}
                 >
-                  Operational Sector Selection
+                  Operational Theatre Selection
                 </div>
                 <h2 className="font-display text-2xl font-bold uppercase tracking-[0.08em] text-white leading-none">
-                  Choose Battle Sector
+                  Choose Theatre Sector
                 </h2>
                 <p className="text-xs text-slate-400 mt-1.5">
-                  Select a saved Universal Map Builder sector from PostgreSQL to hydrate the live
-                  60Hz environment.
+                  Select a saved Theatre map from PostgreSQL to hydrate the live 60Hz environment.
                 </p>
               </div>
               <span className="px-2.5 py-1 rounded-lg glass-recessed text-[11px] font-mono text-slate-300">
-                {maps.length} Sector{maps.length === 1 ? '' : 's'} Available
+                {maps.length} Theatre{maps.length === 1 ? '' : 's'} Available
               </span>
             </div>
 
             {loading ? (
               <div className="py-16 text-center text-xs font-mono text-slate-400">
-                Loading saved maps from PostgreSQL...
+                Loading saved Theatre maps from PostgreSQL...
               </div>
             ) : maps.length === 0 ? (
               <div className="py-12 px-6 rounded-xl glass-recessed border border-dashed border-white/15 text-center flex flex-col items-center gap-3">
@@ -133,10 +132,11 @@ export const MapPickerModal: React.FC<MapPickerModalProps> = ({
                   <IconOrbit size={22} />
                 </div>
                 <div className="font-display text-lg font-bold uppercase tracking-wider text-amber-300">
-                  No Saved Maps Available
+                  No Saved Theatre Maps Available
                 </div>
                 <p className="text-xs text-slate-400 max-w-md leading-relaxed">
-                  Maps are 100% data-driven — create and save at least one sector in the{' '}
+                  Maps are 100% data-driven — create and save at least one{' '}
+                  <span className="text-cyan-300 font-semibold">Theatre</span> map in the{' '}
                   <span className="text-sky-300 font-semibold">Universal Map Builder</span> before
                   launching {isTdm ? '20v20 Team Deathmatch' : 'Unit Testing Sandbox'}.
                 </p>
@@ -179,7 +179,7 @@ export const MapPickerModal: React.FC<MapPickerModalProps> = ({
                                 : 'bg-amber-500/15 text-amber-300 border border-amber-400/30'
                             }`}
                           >
-                            SECTOR #{m.id}
+                            THEATRE #{m.id}
                           </span>
                           <span className="text-slate-400">{dims}</span>
                         </div>
@@ -213,7 +213,7 @@ export const MapPickerModal: React.FC<MapPickerModalProps> = ({
                           {m.name}
                         </div>
                         <p className="text-xs text-slate-400 mt-0.5 line-clamp-2 leading-relaxed">
-                          {m.description || 'Universal blueprint sector'}
+                          {m.description || 'Universal blueprint theatre sector'}
                         </p>
                       </div>
 
@@ -255,7 +255,7 @@ export const MapPickerModal: React.FC<MapPickerModalProps> = ({
                   </strong>
                 </span>
               ) : (
-                <span className="text-amber-300 font-semibold">CREATE A MAP TO CONTINUE</span>
+                <span className="text-amber-300 font-semibold">CREATE A THEATRE MAP TO CONTINUE</span>
               )}
             </div>
 

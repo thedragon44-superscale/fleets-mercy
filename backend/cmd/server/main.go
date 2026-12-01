@@ -53,6 +53,9 @@ func main() {
 	if err := db.LoadSPAConfigCache(); err != nil {
 		log.Printf("⚠️ Failed to load Space Pirate's Arena config cache (run migration 014 if pending): %v", err)
 	}
+	if err := db.LoadLoreAICache(); err != nil {
+		log.Printf("⚠️ Failed to load Lore & AI Commander cache (run migration 016 if pending): %v", err)
+	}
 
 	// Reload any cached Sandbox room immediately when its map is updated in Universal Map Builder
 	api.OnMapUpdated = func(mapID int) {
@@ -139,10 +142,18 @@ func main() {
 	http.HandleFunc("/api/arena/sp/loadouts/save", api.SaveSPALoadoutHandler)
 	http.HandleFunc("/api/arena/sp/rooms", api.ListSPARoomsHandler)
 	http.HandleFunc("/api/arena/sp/rooms/create", api.CreateSPARoomHandler)
+	http.HandleFunc("/api/arena/sp/lore-ai", api.SPALoreAISnapshotHandler)
 	http.HandleFunc("/api/admin/arena/sp/config", api.AdminGetSPAConfigHandler)
 	http.HandleFunc("/api/admin/arena/sp/ruleset", api.AdminUpdateSPARulesetHandler)
 	http.HandleFunc("/api/admin/arena/sp/resource", api.AdminUpdateSPAResourceHandler)
 	http.HandleFunc("/api/admin/arena/sp/unit", api.AdminSPAUnitHandler)
+	http.HandleFunc("/api/admin/arena/sp/map-pool", api.MapEnvSpawnPoolHandler)
+	http.HandleFunc("/api/admin/arena/sp/map-floating", api.UpdateMapFloatingSettingsHandler)
+	http.HandleFunc("/api/admin/arena/sp/lore/planet", api.AdminLorePlanetHandler)
+	http.HandleFunc("/api/admin/arena/sp/lore/nation", api.AdminLoreNationHandler)
+	http.HandleFunc("/api/admin/arena/sp/lore/navy", api.AdminLoreNavyHandler)
+	http.HandleFunc("/api/admin/arena/sp/lore/rank", api.AdminLoreNavalRankHandler)
+	http.HandleFunc("/api/admin/arena/sp/commanders", api.AdminSPAAICommanderHandler)
 
 	// --- UNIVERSAL ENVIRONMENT BLUEPRINT & MAP ROUTES ---
 

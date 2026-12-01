@@ -22,19 +22,35 @@ type SPARuleset struct {
 	BaseRegenDelaySec       float64   `json:"baseRegenDelaySec"`
 	IsActive                bool      `json:"isActive"`
 	UpdatedAt               time.Time `json:"updatedAt"`
+
+	// Beta Game Conditions & Dollar Capital Levers
+	EnableCapitalVictory         bool    `json:"enableCapitalVictory"`
+	EnableBaseDestructionVictory bool    `json:"enableBaseDestructionVictory"`
+	EnableBankruptcyElimination  bool    `json:"enableBankruptcyElimination"`
+	MatchTimeLimitSec            int     `json:"matchTimeLimitSec"`
+	TiebreakerMode               string  `json:"tiebreakerMode"` // "highest_capital", "highest_base_hp", "sudden_death"
+	PassiveCapitalPerSec         int32   `json:"passiveCapitalPerSec"`
+	CargoDropPct                 float64 `json:"cargoDropPct"`
+	FullCargoOffloadBonusPct     float64 `json:"fullCargoOffloadBonusPct"`
+	MinPlayersToStart            int     `json:"minPlayersToStart"`
+	BaseSafeZoneRadius           float64 `json:"baseSafeZoneRadius"`
+	BasePointDefenseEnabled      bool    `json:"basePointDefenseEnabled"`
 }
 
 // SPAResource mirrors the PostgreSQL spa_resources table.
 type SPAResource struct {
-	ResourceKey        string `json:"resourceKey"`
-	EnumCode           int16  `json:"enumCode"`
-	DisplayName        string `json:"displayName"`
-	Tier               string `json:"tier"`
-	HarvesterUnitClass string `json:"harvesterUnitClass"`
-	YieldPerSec        int32  `json:"yieldPerSec"`
-	MaxCargoValue      int32  `json:"maxCargoValue"`
-	SpawnWeight        int    `json:"spawnWeight"`
-	ColorHex           string `json:"colorHex"`
+	ResourceKey        string   `json:"resourceKey"`
+	EnumCode           int16    `json:"enumCode"`
+	DisplayName        string   `json:"displayName"`
+	Tier               string   `json:"tier"`
+	TierRank           int      `json:"tierRank"`           // 1 (Metal) .. 5 (Graviton Core)
+	DollarValuePerUnit int32    `json:"dollarValuePerUnit"` // Authoritative $ payout per harvested unit
+	AllowedObjectTypes []string `json:"allowedObjectTypes"` // Celestial archetypes allowed to yield this resource
+	HarvesterUnitClass string   `json:"harvesterUnitClass"`
+	YieldPerSec        int32    `json:"yieldPerSec"`
+	MaxCargoValue      int32    `json:"maxCargoValue"` // Deprecated: harvester SPAUnitConfig.CargoCapacity is authoritative
+	SpawnWeight        int      `json:"spawnWeight"`
+	ColorHex           string   `json:"colorHex"`
 }
 
 // SPAUnitConfig mirrors the PostgreSQL spa_unit_configs table.
@@ -136,6 +152,7 @@ type SPARoomSummary struct {
 	RoomID       string `json:"roomId"`
 	MatchMode    string `json:"matchMode"`
 	Phase        string `json:"phase"`
+	MapID        int    `json:"mapId"`
 	HumanCount   int    `json:"humanCount"`
 	AICount      int    `json:"aiCount"`
 	OpenSlots    int    `json:"openSlots"`

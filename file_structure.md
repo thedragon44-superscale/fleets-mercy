@@ -1,4 +1,4 @@
-blacc@blacc-Inspiron-7570:~/Documents/space-tactics-ui$ tree -L 4 -I 'node_modules|dist|target|.git'
+~/Documents/space-tactics-ui$ tree -L 4 -I 'node_modules|dist|target|.git'
 .
 ├── assets_masters
 │   ├── aegis.png
@@ -37,6 +37,7 @@ blacc@blacc-Inspiron-7570:~/Documents/space-tactics-ui$ tree -L 4 -I 'node_modul
 │   │   │   ├── casino_handlers.go
 │   │   │   ├── env_handlers.go
 │   │   │   ├── handlers.go
+│   │   │   ├── lore_ai_handlers.go
 │   │   │   └── spa_handlers.go
 │   │   ├── auth
 │   │   │   ├── token.go
@@ -46,6 +47,7 @@ blacc@blacc-Inspiron-7570:~/Documents/space-tactics-ui$ tree -L 4 -I 'node_modul
 │   │   │   ├── casino_db.go
 │   │   │   ├── env_db.go
 │   │   │   ├── env.go
+│   │   │   ├── lore_ai_db.go
 │   │   │   ├── postgres.go
 │   │   │   └── spa_db.go
 │   │   ├── game
@@ -74,6 +76,7 @@ blacc@blacc-Inspiron-7570:~/Documents/space-tactics-ui$ tree -L 4 -I 'node_modul
 │   │       ├── basic_match_structs.go
 │   │       ├── casino_structs.go
 │   │       ├── env_structs.go
+│   │       ├── lore_ai.go
 │   │       ├── spa.go
 │   │       └── structs.go
 │   ├── migrations
@@ -90,10 +93,12 @@ blacc@blacc-Inspiron-7570:~/Documents/space-tactics-ui$ tree -L 4 -I 'node_modul
 │   │   ├── 011_sp_probabilistic_rtp.sql
 │   │   ├── 012_sp_gambling_roster_rebalance.sql
 │   │   ├── 013_sp_widescreen_arena.sql
-│   │   └── 014_space_pirates_arena.sql
+│   │   ├── 014_space_pirates_arena.sql
+│   │   ├── 015_map_types_arena_theatre.sql
+│   │   └── 016_spa_beta_conditions_maps_lore_ai.sql
 │   ├── server
 │   └── unit_templates.md
-├── cli.md
+├── Beta_Release_Roadmap.md
 ├── file_structure.md
 ├── game-mechanics
 │   ├── enviornment
@@ -441,6 +446,7 @@ blacc@blacc-Inspiron-7570:~/Documents/space-tactics-ui$ tree -L 4 -I 'node_modul
 │   ├── downstream-payloads.md
 │   ├── economy.md
 │   ├── frontend_upgrades.md
+│   ├── Map_Builder02.md
 │   ├── map_builder (copy).md
 │   ├── map_builder.md
 │   ├── map-objects.md
@@ -450,4 +456,8 @@ blacc@blacc-Inspiron-7570:~/Documents/space-tactics-ui$ tree -L 4 -I 'node_modul
 │   ├── type_error_fixes.md
 │   └── UI_updates.md
 └── vite.config.ts
+
+72 directories, 385 files
+blacc@blacc-Inspiron-7570:~/Documents/space-tactics-ui$ 
+
 

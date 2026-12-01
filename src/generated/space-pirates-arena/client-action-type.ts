@@ -10,5 +10,6 @@ export enum ClientActionType {
   DeployUnit = 6,
   DeploySquad = 7,
   DeployBattalion = 8,
-  ResetMatch = 9
+  ResetMatch = 9,
+  SetMap = 10
 }

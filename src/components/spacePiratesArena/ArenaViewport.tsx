@@ -200,7 +200,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
               color,
             });
             floatingTexts.push({
-              text: `CARGO ${drop.amount} (${secLeft}s)`,
+              text: `CARGO $${drop.amount} (${secLeft}s)`,
               x: drop.pos.x,
               y: drop.pos.y - 30,
               color: '#fde047',
@@ -290,7 +290,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
               });
             } else if (u.isHarvester && u.cargoHeld > 0) {
               labels.push({
-                text: u.carryingStolen ? `★ ${u.cargoHeld}` : `${u.cargoHeld}`,
+                text: u.carryingStolen ? `★ $${u.cargoHeld}` : `$${u.cargoHeld}`,
                 yOffset: -halfR - 12,
                 color: u.carryingStolen ? '#fde047' : '#e2e8f0',
                 fontSize: 12,
@@ -396,7 +396,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                 eventId: ev.eventId,
                 x: ev.pos.x,
                 y: ev.pos.y,
-                text: ev.label || (ev.amount > 0 ? `+${ev.amount}` : ''),
+                text: ev.label || (ev.amount > 0 ? `+$${ev.amount}` : ''),
                 color,
                 fontSize: isBig ? 24 : 18,
                 durationMs: isBig ? 2000 : 1300,

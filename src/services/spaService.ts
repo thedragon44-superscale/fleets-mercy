@@ -12,6 +12,7 @@ export type SPASquadDoctrine =
   | 'escort_harvesters'
   | 'assault_base';
 export type SPABattalionStance = 'vanguard' | 'siege' | 'defensive';
+export type SPATiebreakerMode = 'highest_capital' | 'highest_base_hp' | 'sudden_death';
 
 export interface SPARuleset {
   rulesetId: number;
@@ -32,6 +33,19 @@ export interface SPARuleset {
   baseRegenDelaySec: number;
   isActive: boolean;
   updatedAt: string;
+
+  // Beta Game Conditions & Dollar Capital Levers
+  enableCapitalVictory: boolean;
+  enableBaseDestructionVictory: boolean;
+  enableBankruptcyElimination: boolean;
+  matchTimeLimitSec: number;
+  tiebreakerMode: SPATiebreakerMode;
+  passiveCapitalPerSec: number;
+  cargoDropPct: number;
+  fullCargoOffloadBonusPct: number;
+  minPlayersToStart: number;
+  baseSafeZoneRadius: number;
+  basePointDefenseEnabled: boolean;
 }
 
 export interface SPAResource {
@@ -39,6 +53,9 @@ export interface SPAResource {
   enumCode: number;
   displayName: string;
   tier: 'common' | 'mid' | 'rare';
+  tierRank: number;
+  dollarValuePerUnit: number;
+  allowedObjectTypes: string[];
   harvesterUnitClass: string;
   yieldPerSec: number;
   maxCargoValue: number;
@@ -137,6 +154,7 @@ export interface SPARoomSummary {
   roomId: string;
   matchMode: 'pve' | 'pvp' | string;
   phase: string;
+  mapId: number;
   humanCount: number;
   aiCount: number;
   openSlots: number;
@@ -433,4 +451,239 @@ export async function adminDeleteSPAUnit(unitClass: string): Promise<{ success: 
     throw new Error(await readError(res, 'Failed to remove Arena unit'));
   }
   return (await res.json()) as { success: boolean };
+}
+
+// --- CANON LORE & AI NAVAL COMMANDERS ---
+
+export type AIDeployTempo = 'swarm_stream' | 'wave_hoarder' | 'adaptive';
+export type AIOpeningDoctrine = 'eco_boom' | 'early_raider' | 'balanced';
+export type AISquadRotation = 'weighted_random' | 'sequential' | 'situational';
+
+export interface LorePlanet {
+  planetId: number;
+  planetKey: string;
+  name: string;
+  description: string;
+  accentColor: string;
+  createdAt?: string;
+}
+
+export interface LoreNation {
+  nationId: number;
+  planetId: number;
+  nationKey: string;
+  name: string;
+  description: string;
+  accentColor: string;
+  createdAt?: string;
+}
+
+export interface LoreNavy {
+  navyId: number;
+  nationId: number;
+  navyKey: string;
+  name: string;
+  doctrineSummary: string;
+  accentColor: string;
+  createdAt?: string;
+}
+
+export interface LoreNavalRank {
+  rankId: number;
+  rankOrder: number;
+  title: string;
+  abbreviation: string;
+}
+
+export interface AIDeployProfile {
+  deployTempo: AIDeployTempo;
+  openingDoctrine: AIOpeningDoctrine;
+  minHarvesters: number;
+  maxHarvesters: number;
+  emergencyReserveDollars: number;
+  baseDefenseTriggerPct: number;
+  leaderSuppressionPct: number;
+  cargoStealPriority: boolean;
+  squadRotation: AISquadRotation;
+  decisionIntervalSec: number;
+}
+
+export interface SPAAICommander {
+  commanderId: number;
+  navyId: number;
+  rankId: number;
+  name: string;
+  callsign: string;
+  bio: string;
+  individualUnits: string[];
+  squads: SPASquadComp[];
+  deployProfile: AIDeployProfile;
+  isEnabled: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+
+  // Hydrated relational lore metadata
+  rankOrder?: number;
+  rankTitle?: string;
+  rankAbbr?: string;
+  navyName?: string;
+  navyAccentColor?: string;
+  nationId?: number;
+  nationName?: string;
+  planetId?: number;
+  planetName?: string;
+}
+
+export interface LoreAISnapshot {
+  planets: LorePlanet[];
+  nations: LoreNation[];
+  navies: LoreNavy[];
+  ranks: LoreNavalRank[];
+  commanders: SPAAICommander[];
+}
+
+export function defaultAIDeployProfile(): AIDeployProfile {
+  return {
+    deployTempo: 'adaptive',
+    openingDoctrine: 'balanced',
+    minHarvesters: 1,
+    maxHarvesters: 3,
+    emergencyReserveDollars: 150,
+    baseDefenseTriggerPct: 70,
+    leaderSuppressionPct: 70,
+    cargoStealPriority: true,
+    squadRotation: 'situational',
+    decisionIntervalSec: 2.0,
+  };
+}
+
+export async function fetchSPALoreAI(includeDisabled = false): Promise<LoreAISnapshot> {
+  const qs = includeDisabled ? '?includeDisabled=true' : '';
+  const res = await fetch(`${API_BASE_URL}/api/arena/sp/lore-ai${qs}`);
+  if (!res.ok) {
+    throw new Error(await readError(res, 'Failed to load Lore & AI Commanders'));
+  }
+  const data = (await res.json()) as LoreAISnapshot;
+  return {
+    planets: Array.isArray(data.planets) ? data.planets : [],
+    nations: Array.isArray(data.nations) ? data.nations : [],
+    navies: Array.isArray(data.navies) ? data.navies : [],
+    ranks: Array.isArray(data.ranks) ? data.ranks : [],
+    commanders: Array.isArray(data.commanders) ? data.commanders : [],
+  };
+}
+
+export async function adminSaveLorePlanet(
+  planet: Omit<LorePlanet, 'planetId'> & { planetId?: number }
+): Promise<{ success: boolean; planetId: number; snapshot: LoreAISnapshot }> {
+  const res = await fetch(`${API_BASE_URL}/api/admin/arena/sp/lore/planet`, {
+    method: 'POST',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(planet),
+  });
+  if (!res.ok) throw new Error(await readError(res, 'Failed to save planet'));
+  return await res.json();
+}
+
+export async function adminDeleteLorePlanet(
+  planetId: number
+): Promise<{ success: boolean; snapshot: LoreAISnapshot }> {
+  const res = await fetch(
+    `${API_BASE_URL}/api/admin/arena/sp/lore/planet?id=${encodeURIComponent(planetId)}`,
+    { method: 'DELETE', headers: getAuthHeaders() }
+  );
+  if (!res.ok) throw new Error(await readError(res, 'Failed to delete planet'));
+  return await res.json();
+}
+
+export async function adminSaveLoreNation(
+  nation: Omit<LoreNation, 'nationId'> & { nationId?: number }
+): Promise<{ success: boolean; nationId: number; snapshot: LoreAISnapshot }> {
+  const res = await fetch(`${API_BASE_URL}/api/admin/arena/sp/lore/nation`, {
+    method: 'POST',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(nation),
+  });
+  if (!res.ok) throw new Error(await readError(res, 'Failed to save nation'));
+  return await res.json();
+}
+
+export async function adminDeleteLoreNation(
+  nationId: number
+): Promise<{ success: boolean; snapshot: LoreAISnapshot }> {
+  const res = await fetch(
+    `${API_BASE_URL}/api/admin/arena/sp/lore/nation?id=${encodeURIComponent(nationId)}`,
+    { method: 'DELETE', headers: getAuthHeaders() }
+  );
+  if (!res.ok) throw new Error(await readError(res, 'Failed to delete nation'));
+  return await res.json();
+}
+
+export async function adminSaveLoreNavy(
+  navy: Omit<LoreNavy, 'navyId'> & { navyId?: number }
+): Promise<{ success: boolean; navyId: number; snapshot: LoreAISnapshot }> {
+  const res = await fetch(`${API_BASE_URL}/api/admin/arena/sp/lore/navy`, {
+    method: 'POST',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(navy),
+  });
+  if (!res.ok) throw new Error(await readError(res, 'Failed to save navy'));
+  return await res.json();
+}
+
+export async function adminDeleteLoreNavy(
+  navyId: number
+): Promise<{ success: boolean; snapshot: LoreAISnapshot }> {
+  const res = await fetch(
+    `${API_BASE_URL}/api/admin/arena/sp/lore/navy?id=${encodeURIComponent(navyId)}`,
+    { method: 'DELETE', headers: getAuthHeaders() }
+  );
+  if (!res.ok) throw new Error(await readError(res, 'Failed to delete navy'));
+  return await res.json();
+}
+
+export async function adminSaveLoreNavalRank(
+  rank: Omit<LoreNavalRank, 'rankId'> & { rankId?: number }
+): Promise<{ success: boolean; rankId: number; snapshot: LoreAISnapshot }> {
+  const res = await fetch(`${API_BASE_URL}/api/admin/arena/sp/lore/rank`, {
+    method: 'POST',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(rank),
+  });
+  if (!res.ok) throw new Error(await readError(res, 'Failed to save naval rank'));
+  return await res.json();
+}
+
+export async function adminDeleteLoreNavalRank(
+  rankId: number
+): Promise<{ success: boolean; snapshot: LoreAISnapshot }> {
+  const res = await fetch(
+    `${API_BASE_URL}/api/admin/arena/sp/lore/rank?id=${encodeURIComponent(rankId)}`,
+    { method: 'DELETE', headers: getAuthHeaders() }
+  );
+  if (!res.ok) throw new Error(await readError(res, 'Failed to delete naval rank'));
+  return await res.json();
+}
+
+export async function adminSaveSPAAICommander(
+  commander: Omit<SPAAICommander, 'commanderId'> & { commanderId?: number }
+): Promise<{ success: boolean; commanderId: number; snapshot: LoreAISnapshot }> {
+  const res = await fetch(`${API_BASE_URL}/api/admin/arena/sp/commanders`, {
+    method: 'POST',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(commander),
+  });
+  if (!res.ok) throw new Error(await readError(res, 'Failed to save AI commander'));
+  return await res.json();
+}
+
+export async function adminDeleteSPAAICommander(
+  commanderId: number
+): Promise<{ success: boolean; snapshot: LoreAISnapshot }> {
+  const res = await fetch(
+    `${API_BASE_URL}/api/admin/arena/sp/commanders?id=${encodeURIComponent(commanderId)}`,
+    { method: 'DELETE', headers: getAuthHeaders() }
+  );
+  if (!res.ok) throw new Error(await readError(res, 'Failed to delete AI commander'));
+  return await res.json();
 }

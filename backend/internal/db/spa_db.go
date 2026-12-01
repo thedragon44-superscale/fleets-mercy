@@ -53,7 +53,11 @@ func LoadSPAConfigCache() error {
 			squad_cost_multiplier, battalion_cost_multiplier,
 			deploy_cooldown_ticks, countdown_sec,
 			base_shield_regen_per_sec, base_regen_delay_sec,
-			is_active, updated_at
+			is_active, updated_at,
+			enable_capital_victory, enable_base_destruction_victory, enable_bankruptcy_elimination,
+			match_time_limit_sec, tiebreaker_mode,
+			passive_capital_per_sec, cargo_drop_pct, full_cargo_offload_bonus_pct,
+			min_players_to_start, base_safe_zone_radius, base_point_defense_enabled
 		FROM spa_rulesets
 		WHERE is_active = TRUE
 		ORDER BY ruleset_id ASC
@@ -66,6 +70,10 @@ func LoadSPAConfigCache() error {
 		&rs.DeployCooldownTicks, &rs.CountdownSec,
 		&rs.BaseShieldRegenPerSec, &rs.BaseRegenDelaySec,
 		&rs.IsActive, &rs.UpdatedAt,
+		&rs.EnableCapitalVictory, &rs.EnableBaseDestructionVictory, &rs.EnableBankruptcyElimination,
+		&rs.MatchTimeLimitSec, &rs.TiebreakerMode,
+		&rs.PassiveCapitalPerSec, &rs.CargoDropPct, &rs.FullCargoOffloadBonusPct,
+		&rs.MinPlayersToStart, &rs.BaseSafeZoneRadius, &rs.BasePointDefenseEnabled,
 	)
 	if err != nil {
 		return fmt.Errorf("load spa_rulesets: %w", err)
@@ -74,10 +82,11 @@ func LoadSPAConfigCache() error {
 	// 2. Resources
 	resRows, err := Conn.Query(`
 		SELECT
-			resource_key, enum_code, display_name, tier, harvester_unit_class,
-			yield_per_sec, max_cargo_value, spawn_weight, color_hex
+			resource_key, enum_code, display_name, tier,
+			tier_rank, dollar_value_per_unit, COALESCE(array_to_json(allowed_object_types), '[]'::json),
+			harvester_unit_class, yield_per_sec, max_cargo_value, spawn_weight, color_hex
 		FROM spa_resources
-		ORDER BY enum_code ASC
+		ORDER BY tier_rank ASC, enum_code ASC
 	`)
 	if err != nil {
 		return fmt.Errorf("load spa_resources: %w", err)
@@ -87,12 +96,16 @@ func LoadSPAConfigCache() error {
 	resources := make(map[string]models.SPAResource)
 	for resRows.Next() {
 		var r models.SPAResource
+		var allowedRaw []byte
 		if err := resRows.Scan(
-			&r.ResourceKey, &r.EnumCode, &r.DisplayName, &r.Tier, &r.HarvesterUnitClass,
-			&r.YieldPerSec, &r.MaxCargoValue, &r.SpawnWeight, &r.ColorHex,
+			&r.ResourceKey, &r.EnumCode, &r.DisplayName, &r.Tier,
+			&r.TierRank, &r.DollarValuePerUnit, &allowedRaw,
+			&r.HarvesterUnitClass, &r.YieldPerSec, &r.MaxCargoValue, &r.SpawnWeight, &r.ColorHex,
 		); err != nil {
 			return fmt.Errorf("scan spa_resources: %w", err)
 		}
+		r.AllowedObjectTypes = make([]string, 0)
+		_ = json.Unmarshal(allowedRaw, &r.AllowedObjectTypes)
 		resources[r.ResourceKey] = r
 	}
 
@@ -193,7 +206,9 @@ func SnapshotSPAConfig() models.SPAConfigSnapshot {
 	}
 	resCopy := make(map[string]models.SPAResource, len(SPACache.Resources))
 	for k, v := range SPACache.Resources {
-		resCopy[k] = v
+		vCopy := v
+		vCopy.AllowedObjectTypes = append([]string(nil), v.AllowedObjectTypes...)
+		resCopy[k] = vCopy
 	}
 	presetsCopy := make([]models.SPAAIPreset, len(SPACache.AIPresets))
 	for i, p := range SPACache.AIPresets {
@@ -590,7 +605,9 @@ func SnapshotSPAAdminConfig() models.SPAConfigSnapshot {
 	}
 	resCopy := make(map[string]models.SPAResource, len(SPACache.Resources))
 	for k, v := range SPACache.Resources {
-		resCopy[k] = v
+		vCopy := v
+		vCopy.AllowedObjectTypes = append([]string(nil), v.AllowedObjectTypes...)
+		resCopy[k] = vCopy
 	}
 
 	return models.SPAConfigSnapshot{
@@ -649,6 +666,35 @@ func UpdateSPARuleset(rs *models.SPARuleset) error {
 	if rs.BaseRegenDelaySec < 0 {
 		rs.BaseRegenDelaySec = 0
 	}
+	if rs.MatchTimeLimitSec < 0 {
+		rs.MatchTimeLimitSec = 0
+	}
+	switch rs.TiebreakerMode {
+	case "highest_capital", "highest_base_hp", "sudden_death":
+	default:
+		rs.TiebreakerMode = "highest_capital"
+	}
+	if rs.PassiveCapitalPerSec < 0 {
+		rs.PassiveCapitalPerSec = 0
+	}
+	if rs.CargoDropPct < 0 {
+		rs.CargoDropPct = 0
+	} else if rs.CargoDropPct > 1.0 {
+		rs.CargoDropPct = 1.0
+	}
+	if rs.FullCargoOffloadBonusPct < 0 {
+		rs.FullCargoOffloadBonusPct = 0
+	} else if rs.FullCargoOffloadBonusPct > 2.0 {
+		rs.FullCargoOffloadBonusPct = 2.0
+	}
+	if rs.MinPlayersToStart < 1 {
+		rs.MinPlayersToStart = 1
+	} else if rs.MinPlayersToStart > 4 {
+		rs.MinPlayersToStart = 4
+	}
+	if rs.BaseSafeZoneRadius < 0 {
+		rs.BaseSafeZoneRadius = 0
+	}
 
 	_, err := Conn.Exec(`
 		UPDATE spa_rulesets
@@ -665,8 +711,19 @@ func UpdateSPARuleset(rs *models.SPARuleset) error {
 		    countdown_sec = $11,
 		    base_shield_regen_per_sec = $12,
 		    base_regen_delay_sec = $13,
+		    enable_capital_victory = $14,
+		    enable_base_destruction_victory = $15,
+		    enable_bankruptcy_elimination = $16,
+		    match_time_limit_sec = $17,
+		    tiebreaker_mode = $18,
+		    passive_capital_per_sec = $19,
+		    cargo_drop_pct = $20,
+		    full_cargo_offload_bonus_pct = $21,
+		    min_players_to_start = $22,
+		    base_safe_zone_radius = $23,
+		    base_point_defense_enabled = $24,
 		    updated_at = NOW()
-		WHERE ruleset_id = $14
+		WHERE ruleset_id = $25
 	`,
 		strings.TrimSpace(rs.Name),
 		rs.TargetClusterCount,
@@ -681,6 +738,17 @@ func UpdateSPARuleset(rs *models.SPARuleset) error {
 		rs.CountdownSec,
 		rs.BaseShieldRegenPerSec,
 		rs.BaseRegenDelaySec,
+		rs.EnableCapitalVictory,
+		rs.EnableBaseDestructionVictory,
+		rs.EnableBankruptcyElimination,
+		rs.MatchTimeLimitSec,
+		rs.TiebreakerMode,
+		rs.PassiveCapitalPerSec,
+		rs.CargoDropPct,
+		rs.FullCargoOffloadBonusPct,
+		rs.MinPlayersToStart,
+		rs.BaseSafeZoneRadius,
+		rs.BasePointDefenseEnabled,
 		rs.RulesetID,
 	)
 	if err != nil {
@@ -698,6 +766,14 @@ func UpdateSPAResource(res *models.SPAResource) error {
 	if res.ResourceKey == "" {
 		return errors.New("resourceKey is required")
 	}
+	if res.TierRank < 1 {
+		res.TierRank = 1
+	} else if res.TierRank > 5 {
+		res.TierRank = 5
+	}
+	if res.DollarValuePerUnit < 1 {
+		res.DollarValuePerUnit = 1
+	}
 	if res.YieldPerSec < 1 {
 		res.YieldPerSec = 1
 	}
@@ -708,19 +784,39 @@ func UpdateSPAResource(res *models.SPAResource) error {
 		res.SpawnWeight = 1
 	}
 
-	_, err := Conn.Exec(`
+	cleanedAllowed := make([]string, 0, len(res.AllowedObjectTypes))
+	seenType := make(map[string]bool)
+	for _, t := range res.AllowedObjectTypes {
+		t = strings.TrimSpace(t)
+		if t != "" && !seenType[t] {
+			seenType[t] = true
+			cleanedAllowed = append(cleanedAllowed, t)
+		}
+	}
+	allowedJSON, err := json.Marshal(cleanedAllowed)
+	if err != nil {
+		return err
+	}
+
+	_, err = Conn.Exec(`
 		UPDATE spa_resources
 		SET display_name = COALESCE(NULLIF($1, ''), display_name),
 		    tier = COALESCE(NULLIF($2, ''), tier),
-		    harvester_unit_class = COALESCE(NULLIF($3, ''), harvester_unit_class),
-		    yield_per_sec = $4,
-		    max_cargo_value = $5,
-		    spawn_weight = $6,
-		    color_hex = COALESCE(NULLIF($7, ''), color_hex)
-		WHERE resource_key = $8
+		    tier_rank = $3,
+		    dollar_value_per_unit = $4,
+		    allowed_object_types = ARRAY(SELECT jsonb_array_elements_text($5::jsonb)),
+		    harvester_unit_class = COALESCE(NULLIF($6, ''), harvester_unit_class),
+		    yield_per_sec = $7,
+		    max_cargo_value = $8,
+		    spawn_weight = $9,
+		    color_hex = COALESCE(NULLIF($10, ''), color_hex)
+		WHERE resource_key = $11
 	`,
 		strings.TrimSpace(res.DisplayName),
 		strings.TrimSpace(res.Tier),
+		res.TierRank,
+		res.DollarValuePerUnit,
+		string(allowedJSON),
 		strings.TrimSpace(res.HarvesterUnitClass),
 		res.YieldPerSec,
 		res.MaxCargoValue,
@@ -817,6 +913,14 @@ func NormalizeSPAUnitConfig(u models.SPAUnitConfig) models.SPAUnitConfig {
 	}
 	if u.MaxAmmo == 0 {
 		u.MaxAmmo = -1
+	}
+	if u.IsHarvester {
+		if u.CargoCapacity <= 0 {
+			u.CargoCapacity = 100
+		}
+		if u.HarvestRatePerSec <= 0 {
+			u.HarvestRatePerSec = 10
+		}
 	}
 	return u
 }
