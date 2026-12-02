@@ -52,6 +52,8 @@ func testConfig() models.SPAConfigSnapshot {
 			BaseShieldRegenPerSec: 65, BaseRegenDelaySec: 6,
 			EnableCapitalVictory: true, EnableBaseDestructionVictory: true, EnableBankruptcyElimination: true,
 			CargoDropPct: 1.0, MinPlayersToStart: 2, BasePointDefenseEnabled: true,
+			AllowInstantRematch: true, RematchCountdownSec: 0, RematchMapMode: "same",
+			Tuning: models.DefaultSPATuningConfig(),
 		},
 		Units:     units,
 		Resources: map[string]models.SPAResource{},
@@ -307,5 +309,54 @@ func TestCodecRoundTrip(t *testing.T) {
 	}
 	if act.Action != SpacePiratesArena.ClientActionTypeDeployUnit || act.UnitType != "viper_interceptor" || act.CompID != 2 {
 		t.Fatalf("unexpected decoded action %+v", act)
+	}
+}
+
+func TestHostRematchInPlace(t *testing.T) {
+	r := newStartedRoom(t)
+	host := &arenaClient{authPlayerID: 1, authUsername: "tester"}
+	nonHost := &arenaClient{authPlayerID: 2, authUsername: "guest"}
+
+	r.mu.Lock()
+	r.seatConn[0] = host
+	r.seats[0].Kills = 7
+	r.seats[0].TotalHarvested = 4200
+	r.finishMatchLocked(0, SpacePiratesArena.WinReasonResourceGoalReached)
+	if r.phase != SpacePiratesArena.MatchPhaseFinished || r.seats[0].SeriesWins != 1 {
+		t.Fatalf("expected Finished phase and 1 series win, got phase=%v wins=%d", r.phase, r.seats[0].SeriesWins)
+	}
+	r.mu.Unlock()
+
+	// Non-host cannot trigger rematch
+	r.handleRematch(nonHost)
+	r.mu.Lock()
+	if r.phase != SpacePiratesArena.MatchPhaseFinished {
+		t.Fatalf("non-host should not be able to trigger rematch, phase=%v", r.phase)
+	}
+	r.mu.Unlock()
+
+	// Host triggers instant rematch directly into Round 2 Active without touching Lobby
+	r.handleRematch(host)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.phase != SpacePiratesArena.MatchPhaseActive {
+		t.Fatalf("expected Active phase after rematch (0s countdown), got %v", r.phase)
+	}
+	if r.roundNumber != 2 {
+		t.Fatalf("expected roundNumber 2, got %d", r.roundNumber)
+	}
+	if r.seats[0].SeriesWins != 1 {
+		t.Fatalf("expected SeriesWins preserved across rematch, got %d", r.seats[0].SeriesWins)
+	}
+	if r.seats[0].ResourceCurrent != 1000 || r.seats[0].Kills != 0 || r.seats[0].TotalHarvested != 0 {
+		t.Fatalf("expected round stats reset: res=%d kills=%d harv=%d", r.seats[0].ResourceCurrent, r.seats[0].Kills, r.seats[0].TotalHarvested)
+	}
+	if !r.seats[0].BaseAlive || !r.seats[3].BaseAlive {
+		t.Fatalf("expected both corner bases alive on rematch")
+	}
+	payload := r.encodeLocked()
+	st := SpacePiratesArena.GetRootAsSPAServerState(payload, 0)
+	if st.HostSeatIndex() != 0 || st.RoundNumber() != 2 || !st.AllowInstantRematch() {
+		t.Fatalf("unexpected encoded rematch header: host=%d round=%d allow=%v", st.HostSeatIndex(), st.RoundNumber(), st.AllowInstantRematch())
 	}
 }

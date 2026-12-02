@@ -2,6 +2,120 @@ package models
 
 import "time"
 
+// SPATuningConfig stores secondary simulation, economy, aura, cryo, and AI scaling constants
+// persisted in spa_rulesets.tuning JSONB so all gameplay balance is database-driven.
+type SPATuningConfig struct {
+	NonSpecialtyHarvestMult   float64 `json:"nonSpecialtyHarvestMult"`
+	CargoPickupRadius         float64 `json:"cargoPickupRadius"`
+	CargoSeekRange            float64 `json:"cargoSeekRange"`
+	HarvesterRetreatShieldPct float64 `json:"harvesterRetreatShieldPct"`
+	RallyAuraRegenPerSec      float64 `json:"rallyAuraRegenPerSec"`
+	BaseRallyRegenPerSec      float64 `json:"baseRallyRegenPerSec"`
+	RepairSupplyMax           float64 `json:"repairSupplyMax"`
+	CryoDamageMult            float64 `json:"cryoDamageMult"`
+	CryoBaseDamageMult        float64 `json:"cryoBaseDamageMult"`
+	CryoMinSpeedFloor         float64 `json:"cryoMinSpeedFloor"`
+	SquadLeashRadius          float64 `json:"squadLeashRadius"`
+	CornerBaseMargin          float64 `json:"cornerBaseMargin"`
+	OpeningWindowSec          int     `json:"openingWindowSec"`
+	CapitalClinchHoldPct      float64 `json:"capitalClinchHoldPct"`
+	RecruitIntervalMult       float64 `json:"recruitIntervalMult"`
+	TacticianIntervalMult     float64 `json:"tacticianIntervalMult"`
+	CorsairIntervalMult       float64 `json:"corsairIntervalMult"`
+}
+
+func DefaultSPATuningConfig() SPATuningConfig {
+	return SPATuningConfig{
+		NonSpecialtyHarvestMult:   0.65,
+		CargoPickupRadius:         52.0,
+		CargoSeekRange:            950.0,
+		HarvesterRetreatShieldPct: 0.25,
+		RallyAuraRegenPerSec:      15.0,
+		BaseRallyRegenPerSec:      27.0,
+		RepairSupplyMax:           600.0,
+		CryoDamageMult:            1.5,
+		CryoBaseDamageMult:        0.35,
+		CryoMinSpeedFloor:         0.25,
+		SquadLeashRadius:          210.0,
+		CornerBaseMargin:          175.0,
+		OpeningWindowSec:          45,
+		CapitalClinchHoldPct:      0.85,
+		RecruitIntervalMult:       1.35,
+		TacticianIntervalMult:     1.0,
+		CorsairIntervalMult:       0.72,
+	}
+}
+
+func NormalizeSPATuningConfig(t SPATuningConfig) SPATuningConfig {
+	def := DefaultSPATuningConfig()
+	if t.NonSpecialtyHarvestMult <= 0 {
+		t.NonSpecialtyHarvestMult = def.NonSpecialtyHarvestMult
+	} else if t.NonSpecialtyHarvestMult > 2.0 {
+		t.NonSpecialtyHarvestMult = 2.0
+	}
+	if t.CargoPickupRadius <= 0 {
+		t.CargoPickupRadius = def.CargoPickupRadius
+	}
+	if t.CargoSeekRange <= 0 {
+		t.CargoSeekRange = def.CargoSeekRange
+	}
+	if t.HarvesterRetreatShieldPct < 0 {
+		t.HarvesterRetreatShieldPct = 0
+	} else if t.HarvesterRetreatShieldPct > 0.95 {
+		t.HarvesterRetreatShieldPct = 0.95
+	}
+	if t.RallyAuraRegenPerSec < 0 {
+		t.RallyAuraRegenPerSec = 0
+	}
+	if t.BaseRallyRegenPerSec < 0 {
+		t.BaseRallyRegenPerSec = 0
+	}
+	if t.RepairSupplyMax <= 0 {
+		t.RepairSupplyMax = def.RepairSupplyMax
+	}
+	if t.CryoDamageMult <= 0 {
+		t.CryoDamageMult = def.CryoDamageMult
+	}
+	if t.CryoBaseDamageMult < 0 {
+		t.CryoBaseDamageMult = 0
+	} else if t.CryoBaseDamageMult > 2.0 {
+		t.CryoBaseDamageMult = 2.0
+	}
+	if t.CryoMinSpeedFloor <= 0 {
+		t.CryoMinSpeedFloor = def.CryoMinSpeedFloor
+	} else if t.CryoMinSpeedFloor > 0.95 {
+		t.CryoMinSpeedFloor = 0.95
+	}
+	if t.SquadLeashRadius <= 0 {
+		t.SquadLeashRadius = def.SquadLeashRadius
+	}
+	if t.CornerBaseMargin < 80 {
+		t.CornerBaseMargin = def.CornerBaseMargin
+	} else if t.CornerBaseMargin > 420 {
+		t.CornerBaseMargin = 420
+	}
+	if t.OpeningWindowSec < 0 {
+		t.OpeningWindowSec = 0
+	} else if t.OpeningWindowSec > 300 {
+		t.OpeningWindowSec = 300
+	}
+	if t.CapitalClinchHoldPct <= 0 {
+		t.CapitalClinchHoldPct = def.CapitalClinchHoldPct
+	} else if t.CapitalClinchHoldPct > 1.0 {
+		t.CapitalClinchHoldPct = 1.0
+	}
+	if t.RecruitIntervalMult <= 0 {
+		t.RecruitIntervalMult = def.RecruitIntervalMult
+	}
+	if t.TacticianIntervalMult <= 0 {
+		t.TacticianIntervalMult = def.TacticianIntervalMult
+	}
+	if t.CorsairIntervalMult <= 0 {
+		t.CorsairIntervalMult = def.CorsairIntervalMult
+	}
+	return t
+}
+
 // SPARuleset mirrors the PostgreSQL spa_rulesets table for Space Pirate's Arena.
 type SPARuleset struct {
 	RulesetID               int       `json:"rulesetId"`
@@ -35,6 +149,14 @@ type SPARuleset struct {
 	MinPlayersToStart            int     `json:"minPlayersToStart"`
 	BaseSafeZoneRadius           float64 `json:"baseSafeZoneRadius"`
 	BasePointDefenseEnabled      bool    `json:"basePointDefenseEnabled"`
+
+	// Rematch Lifecycle, Default Map & Simulation Tuning (Migration 017)
+	AllowInstantRematch   bool            `json:"allowInstantRematch"`
+	RematchCountdownSec   int             `json:"rematchCountdownSec"`
+	RematchMapMode        string          `json:"rematchMapMode"` // "same", "random_arena", "rotate_arena"
+	ReloadConfigOnRematch bool            `json:"reloadConfigOnRematch"`
+	DefaultArenaMapID     int             `json:"defaultArenaMapId"`
+	Tuning                SPATuningConfig `json:"tuning"`
 }
 
 // SPAResource mirrors the PostgreSQL spa_resources table.

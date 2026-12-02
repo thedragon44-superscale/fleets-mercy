@@ -187,11 +187,13 @@ type ArenaRoom struct {
 	seatConn [MaxSeats]*arenaClient
 	hostSeat int8
 
-	phase          SpacePiratesArena.MatchPhase
-	countdownTicks int
-	matchStartTick uint64
-	winnerSeat     int8
-	winReason      SpacePiratesArena.WinReason
+	phase                SpacePiratesArena.MatchPhase
+	countdownTicks       int
+	matchStartTick       uint64
+	winnerSeat           int8
+	winReason            SpacePiratesArena.WinReason
+	roundNumber          uint16
+	mapChangedInFinished bool
 
 	units       map[string]*Unit
 	projectiles []*Projectile
@@ -207,12 +209,22 @@ type ArenaRoom struct {
 
 // NewArenaRoom constructs an ArenaRoom with an immutable config snapshot (never re-queries PostgreSQL during ticks).
 func NewArenaRoom(roomID, matchMode string, cfg models.SPAConfigSnapshot) *ArenaRoom {
+	cfg.Ruleset.Tuning = models.NormalizeSPATuningConfig(cfg.Ruleset.Tuning)
 	rs := cfg.Ruleset
+	var world *WorldState
+	initialMapID := 0
+	if rs.DefaultArenaMapID > 0 {
+		initialMapID = rs.DefaultArenaMapID
+		world = NewWorldStateForArenaMap(initialMapID, rs.ArenaWidth, rs.ArenaHeight, cfg.Resources)
+	} else {
+		world = NewWorldState(rs.ArenaWidth, rs.ArenaHeight, rs.TargetClusterCount, cfg.Resources)
+	}
 	r := &ArenaRoom{
 		roomID:     roomID,
 		matchMode:  matchMode,
+		mapID:      initialMapID,
 		config:     cfg,
-		world:      NewWorldState(rs.ArenaWidth, rs.ArenaHeight, rs.TargetClusterCount, cfg.Resources),
+		world:      world,
 		codec:      NewCodec(),
 		clients:    make(map[*arenaClient]bool),
 		hostSeat:   -1,
@@ -351,7 +363,8 @@ func (r *ArenaRoom) handleAction(client *arenaClient, act DecodedClientAction) {
 		}
 		loadout := r.resolvePlayerLoadout(client.authPlayerID, act.LoadoutSlot)
 		r.mu.Lock()
-		if idx := r.findSeatByClientLocked(client); idx >= 0 && r.phase == SpacePiratesArena.MatchPhaseLobby {
+		if idx := r.findSeatByClientLocked(client); idx >= 0 &&
+			(r.phase == SpacePiratesArena.MatchPhaseLobby || r.phase == SpacePiratesArena.MatchPhaseFinished) {
 			r.applyLoadoutLocked(idx, act.LoadoutSlot, loadout)
 		}
 		r.mu.Unlock()
@@ -365,7 +378,8 @@ func (r *ArenaRoom) handleAction(client *arenaClient, act DecodedClientAction) {
 
 	case SpacePiratesArena.ClientActionTypeSetMap:
 		r.mu.Lock()
-		canChange := (r.isHostLocked(client) || r.hostSeat < 0) && r.phase == SpacePiratesArena.MatchPhaseLobby
+		canChange := (r.isHostLocked(client) || r.hostSeat < 0) &&
+			(r.phase == SpacePiratesArena.MatchPhaseLobby || r.phase == SpacePiratesArena.MatchPhaseFinished)
 		rs := r.config.Ruleset
 		resCopy := r.config.Resources
 		r.mu.Unlock()
@@ -379,9 +393,13 @@ func (r *ArenaRoom) handleAction(client *arenaClient, act DecodedClientAction) {
 			newWorld = NewWorldState(rs.ArenaWidth, rs.ArenaHeight, rs.TargetClusterCount, resCopy)
 		}
 		r.mu.Lock()
-		if (r.isHostLocked(client) || r.hostSeat < 0) && r.phase == SpacePiratesArena.MatchPhaseLobby {
+		if (r.isHostLocked(client) || r.hostSeat < 0) &&
+			(r.phase == SpacePiratesArena.MatchPhaseLobby || r.phase == SpacePiratesArena.MatchPhaseFinished) {
 			r.mapID = act.MapID
 			r.world = newWorld
+			if r.phase == SpacePiratesArena.MatchPhaseFinished {
+				r.mapChangedInFinished = true
+			}
 		}
 		r.mu.Unlock()
 
@@ -394,10 +412,13 @@ func (r *ArenaRoom) handleAction(client *arenaClient, act DecodedClientAction) {
 
 	case SpacePiratesArena.ClientActionTypeResetMatch:
 		r.mu.Lock()
-		if r.isHostLocked(client) && r.phase == SpacePiratesArena.MatchPhaseFinished {
+		if r.isHostLocked(client) && r.phase != SpacePiratesArena.MatchPhaseLobby {
 			r.resetToLobbyLocked()
 		}
 		r.mu.Unlock()
+
+	case SpacePiratesArena.ClientActionTypeRematch:
+		r.handleRematch(client)
 
 	case SpacePiratesArena.ClientActionTypeDeployUnit:
 		r.mu.Lock()
@@ -631,6 +652,12 @@ func (r *ArenaRoom) startMatchLocked() {
 	if r.phase != SpacePiratesArena.MatchPhaseLobby {
 		return
 	}
+	r.roundNumber = 1
+	r.mapChangedInFinished = false
+	r.beginRoundLocked(r.config.Ruleset.CountdownSec)
+}
+
+func (r *ArenaRoom) beginRoundLocked(countdownSec int) bool {
 	active := 0
 	for i := 0; i < MaxSeats; i++ {
 		if r.seats[i].Occupied {
@@ -638,14 +665,15 @@ func (r *ArenaRoom) startMatchLocked() {
 		}
 	}
 	rs := r.config.Ruleset
+	tuning := models.NormalizeSPATuningConfig(rs.Tuning)
 	minPlayers := rs.MinPlayersToStart
 	if minPlayers < 1 {
 		minPlayers = 2
 	}
 	if active < minPlayers {
-		return
+		return false
 	}
-	spawns := SeatSpawnPoints(r.world.ArenaWidth, r.world.ArenaHeight)
+	spawns := SeatSpawnPointsWithMargin(r.world.ArenaWidth, r.world.ArenaHeight, tuning.CornerBaseMargin)
 	r.units = make(map[string]*Unit, 128)
 	r.projectiles = r.projectiles[:0]
 	r.world.CargoDrops = r.world.CargoDrops[:0]
@@ -659,6 +687,9 @@ func (r *ArenaRoom) startMatchLocked() {
 		if !s.Occupied {
 			// Unfilled open seats are closed for this match
 			s.Kind = SpacePiratesArena.SeatKindClosed
+			s.Eliminated = false
+			s.BaseAlive = false
+			s.BaseUnitID = ""
 			continue
 		}
 		s.ResourceCurrent = rs.StartingResource
@@ -678,14 +709,166 @@ func (r *ArenaRoom) startMatchLocked() {
 		}
 	}
 
-	r.countdownTicks = rs.CountdownSec * TickRateHz
+	if countdownSec < 0 {
+		countdownSec = 0
+	}
+	r.countdownTicks = countdownSec * TickRateHz
 	if r.countdownTicks <= 0 {
 		r.phase = SpacePiratesArena.MatchPhaseActive
 		r.matchStartTick = r.tick
 	} else {
 		r.phase = SpacePiratesArena.MatchPhaseCountdown
 	}
-	log.Printf("🚀 Arena[%s] match starting with %d commanders", r.roomID, active)
+	log.Printf("🚀 Arena[%s] round %d starting with %d commanders (map=%d)", r.roomID, r.roundNumber, active, r.mapID)
+	return true
+}
+
+// handleRematch performs a host-triggered in-place rematch without returning to Lobby.
+// DB reads (config snapshot, loadouts, map hydration) run outside r.mu to keep the 60Hz tick non-blocking.
+func (r *ArenaRoom) handleRematch(client *arenaClient) {
+	r.mu.Lock()
+	if !r.isHostLocked(client) {
+		r.mu.Unlock()
+		return
+	}
+	// Host may trigger rematch from Finished, or restart mid-match in PvE.
+	canRematch := r.phase == SpacePiratesArena.MatchPhaseFinished ||
+		(r.matchMode == "pve" && (r.phase == SpacePiratesArena.MatchPhaseActive || r.phase == SpacePiratesArena.MatchPhaseCountdown))
+	if !canRematch {
+		r.mu.Unlock()
+		return
+	}
+	if r.phase == SpacePiratesArena.MatchPhaseFinished && !r.config.Ruleset.AllowInstantRematch {
+		r.mu.Unlock()
+		return
+	}
+	reloadCfg := r.config.Ruleset.ReloadConfigOnRematch
+	curCfg := r.config
+	curMapID := r.mapID
+	manualMapPick := r.mapChangedInFinished
+	type seatRefreshReq struct {
+		idx           int8
+		isHuman       bool
+		playerID      int
+		loadoutSlot   uint8
+		aiCommanderID int
+	}
+	var refreshReqs []seatRefreshReq
+	for i := 0; i < MaxSeats; i++ {
+		s := &r.seats[i]
+		if !s.Occupied {
+			continue
+		}
+		refreshReqs = append(refreshReqs, seatRefreshReq{
+			idx:           int8(i),
+			isHuman:       s.Kind == SpacePiratesArena.SeatKindHuman,
+			playerID:      s.PlayerID,
+			loadoutSlot:   s.LoadoutSlot,
+			aiCommanderID: s.AICommanderID,
+		})
+	}
+	r.mu.Unlock()
+
+	// 1. Optionally reload latest DB config snapshot so admin changes take effect immediately on rematch
+	nextCfg := curCfg
+	if reloadCfg && db.SPACache.Loaded {
+		nextCfg = db.SnapshotSPAConfig()
+	}
+	nextCfg.Ruleset.Tuning = models.NormalizeSPATuningConfig(nextCfg.Ruleset.Tuning)
+
+	// 2. Resolve next map ID per rematchMapMode (unless host manually picked a new map on Finished screen)
+	nextMapID := curMapID
+	if !manualMapPick && nextCfg.Ruleset.RematchMapMode != "same" {
+		if mapIDs := db.ListArenaMapIDs(); len(mapIDs) > 0 {
+			switch nextCfg.Ruleset.RematchMapMode {
+			case "random_arena":
+				if len(mapIDs) == 1 {
+					nextMapID = mapIDs[0]
+				} else {
+					candidates := make([]int, 0, len(mapIDs))
+					for _, id := range mapIDs {
+						if id != curMapID {
+							candidates = append(candidates, id)
+						}
+					}
+					if len(candidates) > 0 {
+						nextMapID = candidates[rand.Intn(len(candidates))]
+					}
+				}
+			case "rotate_arena":
+				nextIdx := 0
+				for i, id := range mapIDs {
+					if id == curMapID {
+						nextIdx = (i + 1) % len(mapIDs)
+						break
+					}
+				}
+				nextMapID = mapIDs[nextIdx]
+			}
+		}
+	}
+
+	// 3. Re-hydrate a clean Arena map world so landmarks, orbits, and floating pools reset
+	var freshWorld *WorldState
+	if nextMapID > 0 {
+		freshWorld = NewWorldStateForArenaMap(nextMapID, nextCfg.Ruleset.ArenaWidth, nextCfg.Ruleset.ArenaHeight, nextCfg.Resources)
+	} else {
+		freshWorld = NewWorldState(nextCfg.Ruleset.ArenaWidth, nextCfg.Ruleset.ArenaHeight, nextCfg.Ruleset.TargetClusterCount, nextCfg.Resources)
+	}
+
+	// 4. Refresh player loadouts & AI commanders from DB/cache
+	type refreshedSeat struct {
+		idx        int8
+		hasLoadout bool
+		slot       uint8
+		loadout    models.SPAPlayerLoadout
+		hasCmd     bool
+		cmd        models.SPAAICommander
+	}
+	refreshed := make([]refreshedSeat, 0, len(refreshReqs))
+	for _, req := range refreshReqs {
+		if req.isHuman && req.playerID > 0 && req.loadoutSlot >= 1 && req.loadoutSlot <= 5 {
+			if l, err := db.GetPlayerSPALoadoutSlot(req.playerID, int(req.loadoutSlot)); err == nil && l != nil && len(l.IndividualUnits) > 0 {
+				refreshed = append(refreshed, refreshedSeat{idx: req.idx, hasLoadout: true, slot: req.loadoutSlot, loadout: *l})
+			}
+		} else if !req.isHuman && req.aiCommanderID > 0 {
+			if cmd, ok := db.GetSPAAICommander(req.aiCommanderID); ok && cmd.IsEnabled {
+				refreshed = append(refreshed, refreshedSeat{idx: req.idx, hasCmd: true, cmd: cmd})
+			}
+		}
+	}
+
+	// 5. Commit rematch atomically under room lock
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.isHostLocked(client) {
+		return
+	}
+	r.config = nextCfg
+	r.mapID = nextMapID
+	r.world = freshWorld
+	r.mapChangedInFinished = false
+
+	for _, rs := range refreshed {
+		s := &r.seats[rs.idx]
+		if !s.Occupied {
+			continue
+		}
+		if rs.hasLoadout && s.Kind == SpacePiratesArena.SeatKindHuman {
+			r.applyLoadoutLocked(rs.idx, rs.slot, rs.loadout)
+		} else if rs.hasCmd && s.Kind == SpacePiratesArena.SeatKindAI {
+			prof := models.NormalizeAIDeployProfile(rs.cmd.DeployProfile)
+			s.AIDeployProfile = &prof
+			s.Username = rs.cmd.DisplayLabel()
+			r.applyLoadoutLocked(rs.idx, 0, db.CommanderToLoadout(rs.cmd))
+		}
+	}
+
+	r.roundNumber++
+	if !r.beginRoundLocked(r.config.Ruleset.RematchCountdownSec) {
+		// Not enough active commanders remaining (e.g., PvP opponents left); drop cleanly to lobby.
+		r.resetToLobbyLocked()
+	}
 }
 
 func (r *ArenaRoom) resetToLobbyLocked() {
@@ -697,6 +880,8 @@ func (r *ArenaRoom) resetToLobbyLocked() {
 	r.events = r.events[:0]
 	r.winnerSeat = -1
 	r.winReason = SpacePiratesArena.WinReasonNone
+	r.roundNumber = 0
+	r.mapChangedInFinished = false
 	for i := 0; i < MaxSeats; i++ {
 		s := &r.seats[i]
 		if !s.Occupied {
@@ -708,7 +893,7 @@ func (r *ArenaRoom) resetToLobbyLocked() {
 		s.Eliminated = false
 		s.EliminationReason = SpacePiratesArena.EliminationReasonNone
 		s.BaseUnitID, s.BaseAlive = "", false
-		s.TotalHarvested, s.TotalStolen, s.Kills, s.Losses = 0, 0, 0, 0
+		s.TotalHarvested, s.TotalStolen, s.Kills, s.Losses, s.SeriesWins = 0, 0, 0, 0, 0
 	}
 }
 
@@ -854,7 +1039,8 @@ func (r *ArenaRoom) nextRuntimeGroupID() int32 {
 
 // launchPointLocked fans a deployment out of the seat's Corner Base toward arena center.
 func (r *ArenaRoom) launchPointLocked(seatIdx int8, i, n int) Vec2 {
-	spawns := SeatSpawnPoints(r.world.ArenaWidth, r.world.ArenaHeight)
+	tuning := models.NormalizeSPATuningConfig(r.config.Ruleset.Tuning)
+	spawns := SeatSpawnPointsWithMargin(r.world.ArenaWidth, r.world.ArenaHeight, tuning.CornerBaseMargin)
 	base := spawns[seatIdx]
 	cx, cy := r.world.ArenaWidth*0.5, r.world.ArenaHeight*0.5
 	heading := math.Atan2(cy-base.Y, cx-base.X)
@@ -934,7 +1120,8 @@ func (r *ArenaRoom) spawnUnitLocked(
 		u.FlankSide = -1
 	}
 	if unitClass == "aegis_repair" || cfg.AIBehavior == "aegis_repair" {
-		u.RepairSupplyMax = 600.0
+		tuning := models.NormalizeSPATuningConfig(r.config.Ruleset.Tuning)
+		u.RepairSupplyMax = tuning.RepairSupplyMax
 		u.RepairSupply = u.RepairSupplyMax
 	}
 	if cfg.UnifiedVitals {
@@ -1262,10 +1449,12 @@ func (r *ArenaRoom) detonateCryoLocked(p *Projectile, pos Vec2) {
 	if p.CryoRadius <= 0 {
 		return
 	}
-	r.world.SpawnCryoCloud(p.OwnerID, p.SeatIndex, pos, p.CryoRadius, p.CryoDuration, p.CryoSlow, p.Damage*1.5)
+	tuning := models.NormalizeSPATuningConfig(r.config.Ruleset.Tuning)
+	r.world.SpawnCryoCloud(p.OwnerID, p.SeatIndex, pos, p.CryoRadius, p.CryoDuration, p.CryoSlow, p.Damage*tuning.CryoDamageMult)
 }
 
 func (r *ArenaRoom) stepCryoDamageLocked() {
+	tuning := models.NormalizeSPATuningConfig(r.config.Ruleset.Tuning)
 	for _, cl := range r.world.CryoClouds {
 		if cl.DamagePerTick <= 0 {
 			continue
@@ -1277,7 +1466,7 @@ func (r *ArenaRoom) stepCryoDamageLocked() {
 			if math.Hypot(u.Pos.X-cl.Pos.X, u.Pos.Y-cl.Pos.Y) <= cl.Radius {
 				dmg := cl.DamagePerTick
 				if u.IsBase {
-					dmg *= 0.35
+					dmg *= tuning.CryoBaseDamageMult
 				}
 				u.LastAttackerSeat = cl.SeatIndex
 				ApplyDamage(u, cl.Pos, dmg, r.tick)
@@ -1382,7 +1571,8 @@ func (r *ArenaRoom) eliminateSeatLocked(seatIdx int8, reason SpacePiratesArena.E
 		delete(r.units, id)
 	}
 	if basePos == (Vec2{}) {
-		basePos = SeatSpawnPoints(r.world.ArenaWidth, r.world.ArenaHeight)[seatIdx]
+		tuning := models.NormalizeSPATuningConfig(r.config.Ruleset.Tuning)
+		basePos = SeatSpawnPointsWithMargin(r.world.ArenaWidth, r.world.ArenaHeight, tuning.CornerBaseMargin)[seatIdx]
 	}
 	label := "ELIMINATED"
 	switch reason {
@@ -1403,11 +1593,15 @@ func (r *ArenaRoom) finishMatchLocked(winner int8, reason SpacePiratesArena.WinR
 	r.phase = SpacePiratesArena.MatchPhaseFinished
 	r.winnerSeat = winner
 	r.winReason = reason
+	r.mapChangedInFinished = false
+	if winner >= 0 && int(winner) < MaxSeats {
+		r.seats[winner].SeriesWins++
+	}
 	r.projectiles = r.projectiles[:0]
 	for _, u := range r.units {
 		u.IsFiring = false
 	}
-	log.Printf("🏁 Arena[%s] match finished: winner seat %d (reason %d)", r.roomID, winner, reason)
+	log.Printf("🏁 Arena[%s] round %d finished: winner seat %d (reason %d)", r.roomID, r.roundNumber, winner, reason)
 }
 
 // --- EVENTS & ENCODING ---
@@ -1463,6 +1657,7 @@ func (r *ArenaRoom) encodeLocked() []byte {
 		}
 		remainingSec = float32(rem)
 	}
+	tuning := models.NormalizeSPATuningConfig(r.config.Ruleset.Tuning)
 	return r.codec.EncodeServerState(ServerStateSnapshot{
 		Tick:                  r.tick,
 		RoomID:                r.roomID,
@@ -1476,6 +1671,10 @@ func (r *ArenaRoom) encodeLocked() []byte {
 		MaxActiveUnitsPerSeat: uint16(maxUnits),
 		MapID:                 r.mapID,
 		MatchTimeRemainingSec: remainingSec,
+		HostSeatIndex:         r.hostSeat,
+		RoundNumber:           r.roundNumber,
+		AllowInstantRematch:   r.config.Ruleset.AllowInstantRematch,
+		CornerBaseMargin:      float32(tuning.CornerBaseMargin),
 		World:                 r.world,
 		Units:                 r.units,
 		Projectiles:           r.projectiles,

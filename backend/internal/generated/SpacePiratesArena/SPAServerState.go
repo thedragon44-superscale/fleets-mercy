@@ -333,8 +333,56 @@ func (rcv *SPAServerState) MutateMatchTimeRemainingSec(n float32) bool {
 	return rcv._tab.MutateFloat32Slot(44, n)
 }
 
+func (rcv *SPAServerState) HostSeatIndex() int8 {
+	o := flatbuffers.UOffsetT(rcv._tab.Offset(46))
+	if o != 0 {
+		return rcv._tab.GetInt8(o + rcv._tab.Pos)
+	}
+	return -1
+}
+
+func (rcv *SPAServerState) MutateHostSeatIndex(n int8) bool {
+	return rcv._tab.MutateInt8Slot(46, n)
+}
+
+func (rcv *SPAServerState) RoundNumber() uint16 {
+	o := flatbuffers.UOffsetT(rcv._tab.Offset(48))
+	if o != 0 {
+		return rcv._tab.GetUint16(o + rcv._tab.Pos)
+	}
+	return 0
+}
+
+func (rcv *SPAServerState) MutateRoundNumber(n uint16) bool {
+	return rcv._tab.MutateUint16Slot(48, n)
+}
+
+func (rcv *SPAServerState) AllowInstantRematch() bool {
+	o := flatbuffers.UOffsetT(rcv._tab.Offset(50))
+	if o != 0 {
+		return rcv._tab.GetBool(o + rcv._tab.Pos)
+	}
+	return false
+}
+
+func (rcv *SPAServerState) MutateAllowInstantRematch(n bool) bool {
+	return rcv._tab.MutateBoolSlot(50, n)
+}
+
+func (rcv *SPAServerState) CornerBaseMargin() float32 {
+	o := flatbuffers.UOffsetT(rcv._tab.Offset(52))
+	if o != 0 {
+		return rcv._tab.GetFloat32(o + rcv._tab.Pos)
+	}
+	return 0.0
+}
+
+func (rcv *SPAServerState) MutateCornerBaseMargin(n float32) bool {
+	return rcv._tab.MutateFloat32Slot(52, n)
+}
+
 func SPAServerStateStart(builder *flatbuffers.Builder) {
-	builder.StartObject(21)
+	builder.StartObject(25)
 }
 func SPAServerStateAddTick(builder *flatbuffers.Builder, tick uint64) {
 	builder.PrependUint64Slot(0, tick, 0)
@@ -419,6 +467,18 @@ func SPAServerStateAddMapId(builder *flatbuffers.Builder, mapId int32) {
 }
 func SPAServerStateAddMatchTimeRemainingSec(builder *flatbuffers.Builder, matchTimeRemainingSec float32) {
 	builder.PrependFloat32Slot(20, matchTimeRemainingSec, 0.0)
+}
+func SPAServerStateAddHostSeatIndex(builder *flatbuffers.Builder, hostSeatIndex int8) {
+	builder.PrependInt8Slot(21, hostSeatIndex, -1)
+}
+func SPAServerStateAddRoundNumber(builder *flatbuffers.Builder, roundNumber uint16) {
+	builder.PrependUint16Slot(22, roundNumber, 0)
+}
+func SPAServerStateAddAllowInstantRematch(builder *flatbuffers.Builder, allowInstantRematch bool) {
+	builder.PrependBoolSlot(23, allowInstantRematch, false)
+}
+func SPAServerStateAddCornerBaseMargin(builder *flatbuffers.Builder, cornerBaseMargin float32) {
+	builder.PrependFloat32Slot(24, cornerBaseMargin, 0.0)
 }
 func SPAServerStateEnd(builder *flatbuffers.Builder) flatbuffers.UOffsetT {
 	return builder.EndObject()

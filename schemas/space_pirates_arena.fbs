@@ -56,7 +56,8 @@ enum ClientActionType : ubyte {
   DeploySquad = 7,
   DeployBattalion = 8,
   ResetMatch = 9,
-  SetMap = 10
+  SetMap = 10,
+  Rematch = 11
 }
 
 enum ArenaEventKind : ubyte {
@@ -242,6 +243,7 @@ table SPASeatState {
   kills: ushort;
   losses: ushort;
   ai_commander_id: int;
+  series_wins: ushort;
 }
 
 table SPAArenaEvent {
@@ -279,6 +281,10 @@ table SPAServerState {
   env_objects: [SPAEnvObject];
   map_id: int;
   match_time_remaining_sec: float;
+  host_seat_index: byte = -1;
+  round_number: ushort;
+  allow_instant_rematch: bool;
+  corner_base_margin: float;
 }
 
 // --- UPSTREAM: CLIENT ACTIONS (Binary WebSocket Messages) ---

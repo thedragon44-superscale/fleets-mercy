@@ -63,10 +63,16 @@ func StepAI(
 	}
 
 	// Passive shield-regen rally aura (Corner Base, Aegis Wall, Battalion Command Ship)
+	tuning := models.NormalizeSPATuningConfig(ruleset.Tuning)
+	shipRallyPerTick := tuning.RallyAuraRegenPerSec / TickRateHz
+	baseRallyPerTick := tuning.BaseRallyRegenPerSec / TickRateHz
 	for _, src := range rallySources {
-		regenPerTick := 0.25
+		regenPerTick := shipRallyPerTick
 		if src.IsBase {
-			regenPerTick = 0.45
+			regenPerTick = baseRallyPerTick
+		}
+		if regenPerTick <= 0 {
+			continue
 		}
 		for _, ally := range units {
 			if ally == nil || ally.IsDestroyed || ally.ID == src.ID || ally.SeatIndex != src.SeatIndex || ally.IsBase {
@@ -100,7 +106,7 @@ func StepAI(
 			stepRepairUnitAI(u, bases[u.SeatIndex], leader, units, world, ruleset)
 			continue
 		}
-		stepCombatUnitAI(u, leader, anchor, bases, units, seats, world, currentTick)
+		stepCombatUnitAI(u, leader, anchor, bases, units, seats, world, ruleset, currentTick)
 	}
 }
 
@@ -108,18 +114,18 @@ func isRepairUnit(u *Unit) bool {
 	return u.UnitType == "aegis_repair" || u.AIBehavior == "aegis_repair"
 }
 
-func unitEnvSpeedScale(u *Unit, world *WorldState) float64 {
+func unitEnvSpeedScale(u *Unit, world *WorldState, tuning models.SPATuningConfig) float64 {
 	drag := u.EnvDragScale
 	if drag <= 0 {
 		drag = 1.0
 	}
 	cryo := 1.0
 	if world != nil {
-		cryo = world.CryoSpeedMultiplier(u.Pos, u.SeatIndex)
+		cryo = world.CryoSpeedMultiplierWithFloor(u.Pos, u.SeatIndex, tuning.CryoMinSpeedFloor)
 	}
 	scale := drag * cryo
-	if scale < 0.25 {
-		scale = 0.25
+	if scale < tuning.CryoMinSpeedFloor {
+		scale = tuning.CryoMinSpeedFloor
 	}
 	return scale
 }
@@ -193,7 +199,8 @@ func stepHarvesterAI(
 	onDelivery HarvestDeliveryCallback,
 ) {
 	u.IsFiring = false
-	effSpeed := u.Speed * unitEnvSpeedScale(u, world)
+	tuning := models.NormalizeSPATuningConfig(ruleset.Tuning)
+	effSpeed := u.Speed * unitEnvSpeedScale(u, world, tuning)
 
 	if evade, urgent := ComputeHazardAvoidanceVector(u, world); urgent {
 		u.AIState = "EVADE"
@@ -203,7 +210,7 @@ func stepHarvesterAI(
 		return
 	}
 
-	homePos := SeatSpawnPoints(world.ArenaWidth, world.ArenaHeight)[u.SeatIndex]
+	homePos := SeatSpawnPointsWithMargin(world.ArenaWidth, world.ArenaHeight, tuning.CornerBaseMargin)[u.SeatIndex]
 	if homeBase != nil && !homeBase.IsDestroyed {
 		homePos = homeBase.Pos
 	}
@@ -215,7 +222,7 @@ func stepHarvesterAI(
 	shieldRatio := averageShieldRatio(u)
 	shouldReturn := u.CargoCapacity > 0 && u.CargoHeld >= u.CargoCapacity
 	if !shouldReturn && u.CargoHeld > 0 && u.CargoCapacity > 0 {
-		if shieldRatio < 0.25 && float64(u.CargoHeld) >= float64(u.CargoCapacity)*0.25 {
+		if shieldRatio < tuning.HarvesterRetreatShieldPct && float64(u.CargoHeld) >= float64(u.CargoCapacity)*0.25 {
 			shouldReturn = true
 		}
 	}
@@ -260,14 +267,14 @@ func stepHarvesterAI(
 		}
 	}
 	if drop == nil && u.CargoHeld < u.CargoCapacity {
-		drop = world.FindNearestCargoDrop(u.Pos, 950.0)
+		drop = world.FindNearestCargoDrop(u.Pos, tuning.CargoSeekRange)
 		if drop != nil {
 			u.TargetCargoDropID = drop.ID
 		}
 	}
 	if drop != nil && drop.Amount > 0 && u.CargoHeld < u.CargoCapacity {
 		dist := math.Hypot(drop.Pos.X-u.Pos.X, drop.Pos.Y-u.Pos.Y)
-		if dist <= cargoPickupRadius {
+		if dist <= tuning.CargoPickupRadius {
 			space := u.CargoCapacity - u.CargoHeld
 			take := drop.Amount
 			if take > space {
@@ -365,7 +372,7 @@ func stepHarvesterAI(
 				ratePerSec = (ratePerSec + float64(resCfg.YieldPerSec)) * 0.5
 			}
 			if resCfg.HarvesterUnitClass != u.UnitType {
-				ratePerSec *= 0.65
+				ratePerSec *= tuning.NonSpecialtyHarvestMult
 			}
 			u.ResourceKey = resCfg.ResourceKey
 			u.ResourceType = SpacePiratesArena.ResourceType(resCfg.EnumCode)
@@ -406,10 +413,11 @@ func stepRepairUnitAI(
 	ruleset models.SPARuleset,
 ) {
 	u.IsFiring = false
-	effSpeed := u.Speed * unitEnvSpeedScale(u, world)
+	tuning := models.NormalizeSPATuningConfig(ruleset.Tuning)
+	effSpeed := u.Speed * unitEnvSpeedScale(u, world, tuning)
 
 	if u.RepairSupplyMax <= 0 {
-		u.RepairSupplyMax = 600.0
+		u.RepairSupplyMax = tuning.RepairSupplyMax
 		u.RepairSupply = u.RepairSupplyMax
 	}
 
@@ -429,7 +437,7 @@ func stepRepairUnitAI(
 		return
 	}
 
-	homePos := SeatSpawnPoints(world.ArenaWidth, world.ArenaHeight)[u.SeatIndex]
+	homePos := SeatSpawnPointsWithMargin(world.ArenaWidth, world.ArenaHeight, tuning.CornerBaseMargin)[u.SeatIndex]
 	if homeBase != nil && !homeBase.IsDestroyed {
 		homePos = homeBase.Pos
 	}
@@ -620,10 +628,12 @@ func stepCombatUnitAI(
 	units map[string]*Unit,
 	seats *[MaxSeats]Seat,
 	world *WorldState,
+	ruleset models.SPARuleset,
 	currentTick uint64,
 ) {
 	u.IsFiring = false
-	effSpeed := u.Speed * unitEnvSpeedScale(u, world)
+	tuning := models.NormalizeSPATuningConfig(ruleset.Tuning)
+	effSpeed := u.Speed * unitEnvSpeedScale(u, world, tuning)
 
 	// Universal retaliation: any combat ship hit recently fights back at its attacker
 	retal := resolveRetaliationTarget(u, units, currentTick)
@@ -689,7 +699,7 @@ func stepCombatUnitAI(
 	if u.SquadID > 0 && !u.IsSquadLeader && squadLeader != nil && !squadLeader.IsDestroyed && squadLeader.ID != u.ID {
 		formPt := computeFormationSlot(squadLeader, u.Formation, u.SlotOffset)
 		distForm := math.Hypot(formPt.X-u.Pos.X, formPt.Y-u.Pos.Y)
-		if target == nil || distForm > squadLeashRadius*1.45 {
+		if target == nil || distForm > tuning.SquadLeashRadius*1.45 {
 			u.AIState = "FORM"
 			opp := target
 			if opp == nil {

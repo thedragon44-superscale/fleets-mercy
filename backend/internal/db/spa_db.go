@@ -19,50 +19,33 @@ var (
 )
 
 // SPAConfigCache holds thread-safe in-memory Space Pirate's Arena configs hydrated from PostgreSQL.
-// Live rooms take an immutable SnapshotSPAConfig() at creation time so runtime ticks never query PostgreSQL.
+// Live rooms take an immutable SnapshotSPAConfig() at creation time (and refresh on rematch if configured).
 type SPAConfigCache struct {
-	Mu        sync.RWMutex
-	Loaded    bool
-	Ruleset   models.SPARuleset
-	Units     map[string]models.SPAUnitConfig // enabled units only (key: unit_class)
-	AllUnits  map[string]models.SPAUnitConfig // all units including disabled (for Casino Admin)
-	Resources map[string]models.SPAResource   // key: resource_key
-	AIPresets []models.SPAAIPreset
+	Mu           sync.RWMutex
+	Loaded       bool
+	Ruleset      models.SPARuleset
+	AllRulesets  []models.SPARuleset
+	Units        map[string]models.SPAUnitConfig // enabled units only (key: unit_class)
+	AllUnits     map[string]models.SPAUnitConfig // all units including disabled (for Admin)
+	Resources    map[string]models.SPAResource   // key: resource_key
+	AIPresets    []models.SPAAIPreset            // enabled presets only
+	AllAIPresets []models.SPAAIPreset            // all presets including disabled (for Admin)
 }
 
 var SPACache = &SPAConfigCache{
-	Units:     make(map[string]models.SPAUnitConfig),
-	AllUnits:  make(map[string]models.SPAUnitConfig),
-	Resources: make(map[string]models.SPAResource),
-	AIPresets: make([]models.SPAAIPreset, 0),
+	AllRulesets:  make([]models.SPARuleset, 0),
+	Units:        make(map[string]models.SPAUnitConfig),
+	AllUnits:     make(map[string]models.SPAUnitConfig),
+	Resources:    make(map[string]models.SPAResource),
+	AIPresets:    make([]models.SPAAIPreset, 0),
+	AllAIPresets: make([]models.SPAAIPreset, 0),
 }
 
-// LoadSPAConfigCache loads spa_rulesets, spa_resources, spa_unit_configs, and spa_ai_presets into SPACache.
-func LoadSPAConfigCache() error {
-	if Conn == nil {
-		return errors.New("database connection is nil")
-	}
-
-	// 1. Active ruleset
+func scanSPARulesetRow(scan func(dest ...interface{}) error) (models.SPARuleset, error) {
 	var rs models.SPARuleset
-	err := Conn.QueryRow(`
-		SELECT
-			ruleset_id, name, arena_width, arena_height, target_cluster_count,
-			starting_resource, max_resource_meter, max_active_units_per_seat,
-			cargo_drop_ttl_sec, base_offload_radius,
-			squad_cost_multiplier, battalion_cost_multiplier,
-			deploy_cooldown_ticks, countdown_sec,
-			base_shield_regen_per_sec, base_regen_delay_sec,
-			is_active, updated_at,
-			enable_capital_victory, enable_base_destruction_victory, enable_bankruptcy_elimination,
-			match_time_limit_sec, tiebreaker_mode,
-			passive_capital_per_sec, cargo_drop_pct, full_cargo_offload_bonus_pct,
-			min_players_to_start, base_safe_zone_radius, base_point_defense_enabled
-		FROM spa_rulesets
-		WHERE is_active = TRUE
-		ORDER BY ruleset_id ASC
-		LIMIT 1
-	`).Scan(
+	var defaultMapID sql.NullInt64
+	var tuningRaw []byte
+	err := scan(
 		&rs.RulesetID, &rs.Name, &rs.ArenaWidth, &rs.ArenaHeight, &rs.TargetClusterCount,
 		&rs.StartingResource, &rs.MaxResourceMeter, &rs.MaxActiveUnitsPerSeat,
 		&rs.CargoDropTTLSec, &rs.BaseOffloadRadius,
@@ -74,9 +57,70 @@ func LoadSPAConfigCache() error {
 		&rs.MatchTimeLimitSec, &rs.TiebreakerMode,
 		&rs.PassiveCapitalPerSec, &rs.CargoDropPct, &rs.FullCargoOffloadBonusPct,
 		&rs.MinPlayersToStart, &rs.BaseSafeZoneRadius, &rs.BasePointDefenseEnabled,
+		&rs.AllowInstantRematch, &rs.RematchCountdownSec, &rs.RematchMapMode,
+		&rs.ReloadConfigOnRematch, &defaultMapID, &tuningRaw,
 	)
 	if err != nil {
-		return fmt.Errorf("load spa_rulesets: %w", err)
+		return rs, err
+	}
+	if defaultMapID.Valid && defaultMapID.Int64 > 0 {
+		rs.DefaultArenaMapID = int(defaultMapID.Int64)
+	}
+	rs.Tuning = models.DefaultSPATuningConfig()
+	if len(tuningRaw) > 0 {
+		_ = json.Unmarshal(tuningRaw, &rs.Tuning)
+	}
+	rs.Tuning = models.NormalizeSPATuningConfig(rs.Tuning)
+	return rs, nil
+}
+
+// LoadSPAConfigCache loads spa_rulesets, spa_resources, spa_unit_configs, and spa_ai_presets into SPACache.
+func LoadSPAConfigCache() error {
+	if Conn == nil {
+		return errors.New("database connection is nil")
+	}
+
+	// 1. All rulesets (active ruleset is first active row, or first row fallback)
+	rsRows, err := Conn.Query(`
+		SELECT
+			ruleset_id, name, arena_width, arena_height, target_cluster_count,
+			starting_resource, max_resource_meter, max_active_units_per_seat,
+			cargo_drop_ttl_sec, base_offload_radius,
+			squad_cost_multiplier, battalion_cost_multiplier,
+			deploy_cooldown_ticks, countdown_sec,
+			base_shield_regen_per_sec, base_regen_delay_sec,
+			is_active, updated_at,
+			enable_capital_victory, enable_base_destruction_victory, enable_bankruptcy_elimination,
+			match_time_limit_sec, tiebreaker_mode,
+			passive_capital_per_sec, cargo_drop_pct, full_cargo_offload_bonus_pct,
+			min_players_to_start, base_safe_zone_radius, base_point_defense_enabled,
+			allow_instant_rematch, rematch_countdown_sec, rematch_map_mode,
+			reload_config_on_rematch, default_arena_map_id, COALESCE(tuning, '{}'::jsonb)
+		FROM spa_rulesets
+		ORDER BY is_active DESC, ruleset_id ASC
+	`)
+	if err != nil {
+		return fmt.Errorf("load spa_rulesets (run migration 017 if columns missing): %w", err)
+	}
+	defer rsRows.Close()
+
+	allRulesets := make([]models.SPARuleset, 0, 4)
+	for rsRows.Next() {
+		item, scanErr := scanSPARulesetRow(rsRows.Scan)
+		if scanErr != nil {
+			return fmt.Errorf("scan spa_rulesets: %w", scanErr)
+		}
+		allRulesets = append(allRulesets, item)
+	}
+	if len(allRulesets) == 0 {
+		return errors.New("no spa_rulesets rows found (run migration 014)")
+	}
+	rs := allRulesets[0]
+	for _, item := range allRulesets {
+		if item.IsActive {
+			rs = item
+			break
+		}
 	}
 
 	// 2. Resources
@@ -151,13 +195,12 @@ func LoadSPAConfigCache() error {
 		}
 	}
 
-	// 4. AI & Starter presets
+	// 4. AI & Starter presets (load all; enabled subset in AIPresets, full set in AllAIPresets)
 	presetRows, err := Conn.Query(`
 		SELECT
 			preset_key, display_name, description, is_starter_default,
 			individual_units, squads, battalions, is_enabled
 		FROM spa_ai_presets
-		WHERE is_enabled = TRUE
 		ORDER BY is_starter_default DESC, preset_key ASC
 	`)
 	if err != nil {
@@ -166,6 +209,7 @@ func LoadSPAConfigCache() error {
 	defer presetRows.Close()
 
 	presets := make([]models.SPAAIPreset, 0)
+	allPresets := make([]models.SPAAIPreset, 0)
 	for presetRows.Next() {
 		var p models.SPAAIPreset
 		var indivRaw, squadsRaw, battRaw []byte
@@ -175,23 +219,31 @@ func LoadSPAConfigCache() error {
 		); err != nil {
 			return fmt.Errorf("scan spa_ai_presets: %w", err)
 		}
+		p.IndividualUnits = make([]string, 0)
+		p.Squads = make([]models.SPASquadComp, 0)
+		p.Battalions = make([]models.SPABattalionComp, 0)
 		_ = json.Unmarshal(indivRaw, &p.IndividualUnits)
 		_ = json.Unmarshal(squadsRaw, &p.Squads)
 		_ = json.Unmarshal(battRaw, &p.Battalions)
-		presets = append(presets, p)
+		allPresets = append(allPresets, p)
+		if p.IsEnabled {
+			presets = append(presets, p)
+		}
 	}
 
 	SPACache.Mu.Lock()
 	SPACache.Loaded = true
 	SPACache.Ruleset = rs
+	SPACache.AllRulesets = allRulesets
 	SPACache.Resources = resources
 	SPACache.Units = units
 	SPACache.AllUnits = allUnits
 	SPACache.AIPresets = presets
+	SPACache.AllAIPresets = allPresets
 	SPACache.Mu.Unlock()
 
-	log.Printf("⚔️ Loaded Space Pirate's Arena config cache: ruleset=%q (%d/%d RES, cap=%d), %d/%d units enabled, %d resources, %d presets",
-		rs.Name, rs.StartingResource, rs.MaxResourceMeter, rs.MaxActiveUnitsPerSeat, len(units), len(allUnits), len(resources), len(presets))
+	log.Printf("⚔️ Loaded Space Pirate's Arena config cache: ruleset=%q (%d profiles, %d/%d RES, cap=%d), %d/%d units enabled, %d resources, %d/%d presets",
+		rs.Name, len(allRulesets), rs.StartingResource, rs.MaxResourceMeter, rs.MaxActiveUnitsPerSeat, len(units), len(allUnits), len(resources), len(presets), len(allPresets))
 	return nil
 }
 
@@ -592,9 +644,9 @@ func SavePlayerSPALoadout(req models.SaveSPALoadoutRequest) (models.SPAPlayerLoa
 	return saved, nil
 }
 
-// --- SPACE PIRATE'S ARENA ADMIN CRUD (CASINO ADMIN DASHBOARD) ---
+// --- SPACE PIRATE'S ARENA ADMIN CRUD ---
 
-// SnapshotSPAAdminConfig returns the active ruleset, all units (including disabled), and resources for Casino Admin.
+// SnapshotSPAAdminConfig returns the active ruleset, all units (including disabled), resources, and presets for Admin.
 func SnapshotSPAAdminConfig() models.SPAConfigSnapshot {
 	SPACache.Mu.RLock()
 	defer SPACache.Mu.RUnlock()
@@ -609,26 +661,48 @@ func SnapshotSPAAdminConfig() models.SPAConfigSnapshot {
 		vCopy.AllowedObjectTypes = append([]string(nil), v.AllowedObjectTypes...)
 		resCopy[k] = vCopy
 	}
+	presetsCopy := make([]models.SPAAIPreset, len(SPACache.AllAIPresets))
+	for i, p := range SPACache.AllAIPresets {
+		cp := p
+		cp.IndividualUnits = append([]string(nil), p.IndividualUnits...)
+		cp.Squads = make([]models.SPASquadComp, len(p.Squads))
+		for j, sq := range p.Squads {
+			sqCopy := sq
+			sqCopy.Units = append([]string(nil), sq.Units...)
+			cp.Squads[j] = sqCopy
+		}
+		cp.Battalions = make([]models.SPABattalionComp, len(p.Battalions))
+		for j, bt := range p.Battalions {
+			btCopy := bt
+			btCopy.Units = append([]string(nil), bt.Units...)
+			cp.Battalions[j] = btCopy
+		}
+		presetsCopy[i] = cp
+	}
 
 	return models.SPAConfigSnapshot{
 		Ruleset:   SPACache.Ruleset,
 		Units:     unitsCopy,
 		Resources: resCopy,
+		AIPresets: presetsCopy,
 	}
 }
 
-// UpdateSPARuleset persists Space Pirate's Arena ruleset parameters (preserving arena_width & arena_height) and refreshes SPACache.
-func UpdateSPARuleset(rs *models.SPARuleset) error {
-	if Conn == nil {
-		return errors.New("database connection is nil")
+// SnapshotAllSPARulesets returns all configured Space Pirate's Arena ruleset profiles for Admin.
+func SnapshotAllSPARulesets() []models.SPARuleset {
+	SPACache.Mu.RLock()
+	defer SPACache.Mu.RUnlock()
+	out := make([]models.SPARuleset, len(SPACache.AllRulesets))
+	copy(out, SPACache.AllRulesets)
+	return out
+}
+
+func normalizeSPARuleset(rs *models.SPARuleset) {
+	if rs.ArenaWidth < 1200 {
+		rs.ArenaWidth = 2800.0
 	}
-	if rs.RulesetID <= 0 {
-		SPACache.Mu.RLock()
-		rs.RulesetID = SPACache.Ruleset.RulesetID
-		SPACache.Mu.RUnlock()
-		if rs.RulesetID <= 0 {
-			rs.RulesetID = 1
-		}
+	if rs.ArenaHeight < 800 {
+		rs.ArenaHeight = 1400.0
 	}
 	if rs.TargetClusterCount < 1 {
 		rs.TargetClusterCount = 1
@@ -695,8 +769,47 @@ func UpdateSPARuleset(rs *models.SPARuleset) error {
 	if rs.BaseSafeZoneRadius < 0 {
 		rs.BaseSafeZoneRadius = 0
 	}
+	if rs.RematchCountdownSec < 0 {
+		rs.RematchCountdownSec = 0
+	}
+	switch rs.RematchMapMode {
+	case "same", "random_arena", "rotate_arena":
+	default:
+		rs.RematchMapMode = "same"
+	}
+	if rs.DefaultArenaMapID < 0 {
+		rs.DefaultArenaMapID = 0
+	}
+	rs.Tuning = models.NormalizeSPATuningConfig(rs.Tuning)
+}
 
-	_, err := Conn.Exec(`
+func nullableMapIDParam(id int) interface{} {
+	if id > 0 {
+		return id
+	}
+	return nil
+}
+
+// UpdateSPARuleset persists Space Pirate's Arena ruleset parameters and refreshes SPACache.
+func UpdateSPARuleset(rs *models.SPARuleset) error {
+	if Conn == nil {
+		return errors.New("database connection is nil")
+	}
+	if rs.RulesetID <= 0 {
+		SPACache.Mu.RLock()
+		rs.RulesetID = SPACache.Ruleset.RulesetID
+		SPACache.Mu.RUnlock()
+		if rs.RulesetID <= 0 {
+			rs.RulesetID = 1
+		}
+	}
+	normalizeSPARuleset(rs)
+	tuningJSON, err := json.Marshal(rs.Tuning)
+	if err != nil {
+		return err
+	}
+
+	_, err = Conn.Exec(`
 		UPDATE spa_rulesets
 		SET name = COALESCE(NULLIF($1, ''), name),
 		    target_cluster_count = $2,
@@ -722,8 +835,14 @@ func UpdateSPARuleset(rs *models.SPARuleset) error {
 		    min_players_to_start = $22,
 		    base_safe_zone_radius = $23,
 		    base_point_defense_enabled = $24,
+		    allow_instant_rematch = $25,
+		    rematch_countdown_sec = $26,
+		    rematch_map_mode = $27,
+		    reload_config_on_rematch = $28,
+		    default_arena_map_id = $29,
+		    tuning = $30::jsonb,
 		    updated_at = NOW()
-		WHERE ruleset_id = $25
+		WHERE ruleset_id = $31
 	`,
 		strings.TrimSpace(rs.Name),
 		rs.TargetClusterCount,
@@ -749,12 +868,256 @@ func UpdateSPARuleset(rs *models.SPARuleset) error {
 		rs.MinPlayersToStart,
 		rs.BaseSafeZoneRadius,
 		rs.BasePointDefenseEnabled,
+		rs.AllowInstantRematch,
+		rs.RematchCountdownSec,
+		rs.RematchMapMode,
+		rs.ReloadConfigOnRematch,
+		nullableMapIDParam(rs.DefaultArenaMapID),
+		string(tuningJSON),
 		rs.RulesetID,
 	)
 	if err != nil {
 		return err
 	}
 	return LoadSPAConfigCache()
+}
+
+// CreateSPARuleset inserts a new spa_rulesets profile (optionally activating it) and refreshes SPACache.
+func CreateSPARuleset(rs *models.SPARuleset, activate bool) (int, error) {
+	if Conn == nil {
+		return 0, errors.New("database connection is nil")
+	}
+	rs.Name = strings.TrimSpace(rs.Name)
+	if rs.Name == "" {
+		return 0, errors.New("ruleset name is required")
+	}
+	normalizeSPARuleset(rs)
+	tuningJSON, err := json.Marshal(rs.Tuning)
+	if err != nil {
+		return 0, err
+	}
+
+	var newID int
+	err = Conn.QueryRow(`
+		INSERT INTO spa_rulesets (
+			name, arena_width, arena_height, target_cluster_count,
+			starting_resource, max_resource_meter, max_active_units_per_seat,
+			cargo_drop_ttl_sec, base_offload_radius,
+			squad_cost_multiplier, battalion_cost_multiplier,
+			deploy_cooldown_ticks, countdown_sec,
+			base_shield_regen_per_sec, base_regen_delay_sec,
+			is_active,
+			enable_capital_victory, enable_base_destruction_victory, enable_bankruptcy_elimination,
+			match_time_limit_sec, tiebreaker_mode,
+			passive_capital_per_sec, cargo_drop_pct, full_cargo_offload_bonus_pct,
+			min_players_to_start, base_safe_zone_radius, base_point_defense_enabled,
+			allow_instant_rematch, rematch_countdown_sec, rematch_map_mode,
+			reload_config_on_rematch, default_arena_map_id, tuning
+		) VALUES (
+			$1, $2, $3, $4,
+			$5, $6, $7,
+			$8, $9,
+			$10, $11,
+			$12, $13,
+			$14, $15,
+			FALSE,
+			$16, $17, $18,
+			$19, $20,
+			$21, $22, $23,
+			$24, $25, $26,
+			$27, $28, $29,
+			$30, $31, $32::jsonb
+		)
+		RETURNING ruleset_id
+	`,
+		rs.Name, rs.ArenaWidth, rs.ArenaHeight, rs.TargetClusterCount,
+		rs.StartingResource, rs.MaxResourceMeter, rs.MaxActiveUnitsPerSeat,
+		rs.CargoDropTTLSec, rs.BaseOffloadRadius,
+		rs.SquadCostMultiplier, rs.BattalionCostMultiplier,
+		rs.DeployCooldownTicks, rs.CountdownSec,
+		rs.BaseShieldRegenPerSec, rs.BaseRegenDelaySec,
+		rs.EnableCapitalVictory, rs.EnableBaseDestructionVictory, rs.EnableBankruptcyElimination,
+		rs.MatchTimeLimitSec, rs.TiebreakerMode,
+		rs.PassiveCapitalPerSec, rs.CargoDropPct, rs.FullCargoOffloadBonusPct,
+		rs.MinPlayersToStart, rs.BaseSafeZoneRadius, rs.BasePointDefenseEnabled,
+		rs.AllowInstantRematch, rs.RematchCountdownSec, rs.RematchMapMode,
+		rs.ReloadConfigOnRematch, nullableMapIDParam(rs.DefaultArenaMapID), string(tuningJSON),
+	).Scan(&newID)
+	if err != nil {
+		return 0, err
+	}
+	rs.RulesetID = newID
+	if activate {
+		if err := ActivateSPARuleset(newID); err != nil {
+			return newID, err
+		}
+		return newID, nil
+	}
+	return newID, LoadSPAConfigCache()
+}
+
+// ActivateSPARuleset marks rulesetID as the single active Arena ruleset and refreshes SPACache.
+func ActivateSPARuleset(rulesetID int) error {
+	if Conn == nil {
+		return errors.New("database connection is nil")
+	}
+	if rulesetID <= 0 {
+		return errors.New("valid rulesetId is required")
+	}
+	tx, err := Conn.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var exists bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM spa_rulesets WHERE ruleset_id = $1)`, rulesetID).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		return fmt.Errorf("ruleset %d not found", rulesetID)
+	}
+	if _, err := tx.Exec(`UPDATE spa_rulesets SET is_active = (ruleset_id = $1), updated_at = NOW()`, rulesetID); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	return LoadSPAConfigCache()
+}
+
+// DeleteSPARuleset deletes a non-active ruleset profile and refreshes SPACache.
+func DeleteSPARuleset(rulesetID int) error {
+	if Conn == nil {
+		return errors.New("database connection is nil")
+	}
+	if rulesetID <= 0 {
+		return errors.New("valid rulesetId is required")
+	}
+	var isActive bool
+	if err := Conn.QueryRow(`SELECT is_active FROM spa_rulesets WHERE ruleset_id = $1`, rulesetID).Scan(&isActive); err != nil {
+		return err
+	}
+	if isActive {
+		return errors.New("cannot delete the currently active ruleset; activate another profile first")
+	}
+	if _, err := Conn.Exec(`DELETE FROM spa_rulesets WHERE ruleset_id = $1`, rulesetID); err != nil {
+		return err
+	}
+	return LoadSPAConfigCache()
+}
+
+// UpsertSPAAIPreset creates or updates a curated AI/starter preset in spa_ai_presets and refreshes SPACache.
+func UpsertSPAAIPreset(p *models.SPAAIPreset) error {
+	if Conn == nil {
+		return errors.New("database connection is nil")
+	}
+	p.PresetKey = strings.TrimSpace(p.PresetKey)
+	p.DisplayName = strings.TrimSpace(p.DisplayName)
+	if p.PresetKey == "" {
+		p.PresetKey = slugifyLoreKey(p.DisplayName)
+	}
+	if p.DisplayName == "" {
+		return errors.New("displayName is required")
+	}
+	if p.IndividualUnits == nil {
+		p.IndividualUnits = []string{}
+	}
+	if p.Squads == nil {
+		p.Squads = []models.SPASquadComp{}
+	}
+	if p.Battalions == nil {
+		p.Battalions = []models.SPABattalionComp{}
+	}
+	indivJSON, err := json.Marshal(p.IndividualUnits)
+	if err != nil {
+		return err
+	}
+	squadsJSON, err := json.Marshal(p.Squads)
+	if err != nil {
+		return err
+	}
+	battJSON, err := json.Marshal(p.Battalions)
+	if err != nil {
+		return err
+	}
+
+	tx, err := Conn.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if p.IsStarterDefault {
+		if _, err := tx.Exec(`UPDATE spa_ai_presets SET is_starter_default = FALSE WHERE preset_key <> $1`, p.PresetKey); err != nil {
+			return err
+		}
+	}
+	_, err = tx.Exec(`
+		INSERT INTO spa_ai_presets (
+			preset_key, display_name, description, is_starter_default,
+			individual_units, squads, battalions, is_enabled, updated_at
+		) VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, $8, NOW())
+		ON CONFLICT (preset_key) DO UPDATE SET
+			display_name = EXCLUDED.display_name,
+			description = EXCLUDED.description,
+			is_starter_default = EXCLUDED.is_starter_default,
+			individual_units = EXCLUDED.individual_units,
+			squads = EXCLUDED.squads,
+			battalions = EXCLUDED.battalions,
+			is_enabled = EXCLUDED.is_enabled,
+			updated_at = NOW()
+	`, p.PresetKey, p.DisplayName, strings.TrimSpace(p.Description), p.IsStarterDefault,
+		string(indivJSON), string(squadsJSON), string(battJSON), p.IsEnabled)
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	return LoadSPAConfigCache()
+}
+
+// DeleteSPAAIPreset removes an AI/starter preset (refusing to delete the starter default).
+func DeleteSPAAIPreset(presetKey string) error {
+	if Conn == nil {
+		return errors.New("database connection is nil")
+	}
+	key := strings.TrimSpace(presetKey)
+	if key == "" {
+		return errors.New("presetKey is required")
+	}
+	var isStarter bool
+	if err := Conn.QueryRow(`SELECT is_starter_default FROM spa_ai_presets WHERE preset_key = $1`, key).Scan(&isStarter); err != nil {
+		return err
+	}
+	if isStarter {
+		return errors.New("cannot delete the active starter default preset; assign another starter default first")
+	}
+	if _, err := Conn.Exec(`DELETE FROM spa_ai_presets WHERE preset_key = $1`, key); err != nil {
+		return err
+	}
+	return LoadSPAConfigCache()
+}
+
+// ListArenaMapIDs returns sorted IDs of all saved 'arena' maps (used for rematch map rotation/randomization).
+func ListArenaMapIDs() []int {
+	if Conn == nil {
+		return nil
+	}
+	rows, err := Conn.Query(`SELECT map_id FROM maps WHERE map_type = 'arena' ORDER BY map_id ASC`)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	ids := make([]int, 0, 8)
+	for rows.Next() {
+		var id int
+		if err := rows.Scan(&id); err == nil && id > 0 {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 // UpdateSPAResource updates an spa_resources tier row and refreshes SPACache.

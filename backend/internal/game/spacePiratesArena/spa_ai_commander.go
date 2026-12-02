@@ -9,34 +9,42 @@ import (
 	"space-tactics-server/internal/models"
 )
 
-const openingWindowTicks = 45 * TickRateHz
-
 // effectiveDeployProfile returns the seat's authored AI Commander DeployProfile,
-// or synthesizes a balanced fallback from AIDifficulty for legacy presets/tests.
+// scaled by DB-configured AIDifficulty interval multipliers, or synthesizes a balanced fallback.
 func (r *ArenaRoom) effectiveDeployProfile(seat *Seat) models.AIDeployProfile {
+	tuning := models.NormalizeSPATuningConfig(r.config.Ruleset.Tuning)
+	diffMult := tuning.TacticianIntervalMult
+	switch seat.AIDifficulty {
+	case SpacePiratesArena.AIDifficultyRecruit:
+		diffMult = tuning.RecruitIntervalMult
+	case SpacePiratesArena.AIDifficultyCorsair:
+		diffMult = tuning.CorsairIntervalMult
+	}
 	if seat.AIDeployProfile != nil {
-		return models.NormalizeAIDeployProfile(*seat.AIDeployProfile)
+		prof := models.NormalizeAIDeployProfile(*seat.AIDeployProfile)
+		prof.DecisionIntervalSec = math.Max(0.25, math.Min(15.0, prof.DecisionIntervalSec*diffMult))
+		return prof
 	}
 	prof := models.DefaultAIDeployProfile()
 	switch seat.AIDifficulty {
 	case SpacePiratesArena.AIDifficultyRecruit:
-		prof.DecisionIntervalSec = 2.3
+		prof.DecisionIntervalSec = 2.3 * diffMult
 		prof.MinHarvesters = 1
 		prof.MaxHarvesters = 2
 		prof.DeployTempo = "swarm_stream"
 	case SpacePiratesArena.AIDifficultyCorsair:
-		prof.DecisionIntervalSec = 0.85
+		prof.DecisionIntervalSec = 0.85 * diffMult
 		prof.MinHarvesters = 2
 		prof.MaxHarvesters = 4
 		prof.DeployTempo = "adaptive"
 		prof.LeaderSuppressionPct = 65
 	default: // Tactician
-		prof.DecisionIntervalSec = 1.4
+		prof.DecisionIntervalSec = 1.4 * diffMult
 		prof.MinHarvesters = 2
 		prof.MaxHarvesters = 3
 		prof.DeployTempo = "adaptive"
 	}
-	return prof
+	return models.NormalizeAIDeployProfile(prof)
 }
 
 // stepAICommanders executes strategic deployment decisions for all AI-controlled seats.
@@ -70,11 +78,12 @@ func (r *ArenaRoom) decideAIDeploy(seatIdx int8, profile models.AIDeployProfile)
 		return
 	}
 
+	tuning := models.NormalizeSPATuningConfig(r.config.Ruleset.Tuning)
 	elapsedTicks := uint64(0)
 	if r.tick > r.matchStartTick {
 		elapsedTicks = r.tick - r.matchStartTick
 	}
-	inOpening := elapsedTicks < openingWindowTicks
+	inOpening := elapsedTicks < uint64(tuning.OpeningWindowSec)*TickRateHz
 
 	// 1. Assess own Corner Base threat (recent damage OR vitals below BaseDefenseTriggerPct)
 	baseUnderAttack := false
@@ -117,7 +126,7 @@ func (r *ArenaRoom) decideAIDeploy(seatIdx int8, profile models.AIDeployProfile)
 	}
 	if r.config.Ruleset.EnableCapitalVictory && !baseUnderAttack && activeHarvesters >= minHoldHarvesters && seat.ResourceMax > 0 {
 		pct := float64(seat.ResourceCurrent) / float64(seat.ResourceMax)
-		if pct >= 0.85 {
+		if pct >= tuning.CapitalClinchHoldPct {
 			return
 		}
 	}

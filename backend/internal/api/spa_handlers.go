@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"space-tactics-server/internal/db"
@@ -198,14 +199,87 @@ func AdminGetSPAConfigHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"ruleset":       snap.Ruleset,
+		"rulesets":      db.SnapshotAllSPARulesets(),
 		"units":         allUnits,
 		"resources":     snap.Resources,
+		"aiPresets":     snap.AIPresets,
 		"unitTemplates": templates,
 	})
 }
 
-// AdminUpdateSPARulesetHandler serves POST /api/admin/arena/sp/ruleset.
+// AdminUpdateSPARulesetHandler serves POST (update or create) and DELETE /api/admin/arena/sp/ruleset.
 func AdminUpdateSPARulesetHandler(w http.ResponseWriter, r *http.Request) {
+	enableCasinoCORS(w)
+	if r.Method == "OPTIONS" {
+		return
+	}
+	if _, ok := requireHouseAdmin(w, r); !ok {
+		return
+	}
+
+	switch r.Method {
+	case "POST":
+		var req struct {
+			Ruleset  models.SPARuleset `json:"ruleset"`
+			Activate bool              `json:"activate"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "Invalid JSON payload", http.StatusBadRequest)
+			return
+		}
+
+		if req.Ruleset.RulesetID <= 0 {
+			newID, err := db.CreateSPARuleset(&req.Ruleset, req.Activate)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(map[string]interface{}{
+				"success":   true,
+				"rulesetId": newID,
+				"ruleset":   req.Ruleset,
+				"rulesets":  db.SnapshotAllSPARulesets(),
+			})
+			return
+		}
+
+		if err := db.UpdateSPARuleset(&req.Ruleset); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+
+		updated := db.SnapshotSPAAdminConfig().Ruleset
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"success":  true,
+			"ruleset":  updated,
+			"rulesets": db.SnapshotAllSPARulesets(),
+		})
+
+	case "DELETE":
+		id, err := strconv.Atoi(r.URL.Query().Get("id"))
+		if err != nil || id <= 0 {
+			http.Error(w, "Missing or invalid ruleset id", http.StatusBadRequest)
+			return
+		}
+		if err := db.DeleteSPARuleset(id); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"success":  true,
+			"rulesets": db.SnapshotAllSPARulesets(),
+		})
+
+	default:
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+// AdminActivateSPARulesetHandler serves POST /api/admin/arena/sp/ruleset/activate.
+func AdminActivateSPARulesetHandler(w http.ResponseWriter, r *http.Request) {
 	enableCasinoCORS(w)
 	if r.Method == "OPTIONS" {
 		return
@@ -219,24 +293,73 @@ func AdminUpdateSPARulesetHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Ruleset models.SPARuleset `json:"ruleset"`
+		RulesetID int `json:"rulesetId"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "Invalid JSON payload", http.StatusBadRequest)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.RulesetID <= 0 {
+		http.Error(w, "Valid rulesetId is required", http.StatusBadRequest)
 		return
 	}
-
-	if err := db.UpdateSPARuleset(&req.Ruleset); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	if err := db.ActivateSPARuleset(req.RulesetID); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-
-	updated := db.SnapshotSPAAdminConfig().Ruleset
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
-		"success": true,
-		"ruleset": updated,
+		"success":  true,
+		"ruleset":  db.SnapshotSPAAdminConfig().Ruleset,
+		"rulesets": db.SnapshotAllSPARulesets(),
 	})
+}
+
+// AdminSPAAIPresetHandler serves POST (upsert) and DELETE /api/admin/arena/sp/preset.
+func AdminSPAAIPresetHandler(w http.ResponseWriter, r *http.Request) {
+	enableCasinoCORS(w)
+	if r.Method == "OPTIONS" {
+		return
+	}
+	if _, ok := requireHouseAdmin(w, r); !ok {
+		return
+	}
+
+	switch r.Method {
+	case "POST":
+		var req struct {
+			Preset models.SPAAIPreset `json:"preset"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "Invalid JSON payload", http.StatusBadRequest)
+			return
+		}
+		if err := db.UpsertSPAAIPreset(&req.Preset); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"success":   true,
+			"preset":    req.Preset,
+			"aiPresets": db.SnapshotSPAAdminConfig().AIPresets,
+		})
+
+	case "DELETE":
+		key := strings.TrimSpace(r.URL.Query().Get("presetKey"))
+		if key == "" {
+			http.Error(w, "presetKey is required", http.StatusBadRequest)
+			return
+		}
+		if err := db.DeleteSPAAIPreset(key); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"success":   true,
+			"aiPresets": db.SnapshotSPAAdminConfig().AIPresets,
+		})
+
+	default:
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	}
 }
 
 // AdminUpdateSPAResourceHandler serves POST /api/admin/arena/sp/resource.

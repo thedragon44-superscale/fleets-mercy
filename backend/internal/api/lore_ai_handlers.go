@@ -35,6 +35,9 @@ func AdminLorePlanetHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method == "OPTIONS" {
 		return
 	}
+	if _, ok := requireHouseAdmin(w, r); !ok {
+		return
+	}
 
 	switch r.Method {
 	case "POST":
@@ -80,6 +83,9 @@ func AdminLorePlanetHandler(w http.ResponseWriter, r *http.Request) {
 func AdminLoreNationHandler(w http.ResponseWriter, r *http.Request) {
 	enableCasinoCORS(w)
 	if r.Method == "OPTIONS" {
+		return
+	}
+	if _, ok := requireHouseAdmin(w, r); !ok {
 		return
 	}
 
@@ -129,6 +135,9 @@ func AdminLoreNavyHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method == "OPTIONS" {
 		return
 	}
+	if _, ok := requireHouseAdmin(w, r); !ok {
+		return
+	}
 
 	switch r.Method {
 	case "POST":
@@ -176,6 +185,9 @@ func AdminLoreNavalRankHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method == "OPTIONS" {
 		return
 	}
+	if _, ok := requireHouseAdmin(w, r); !ok {
+		return
+	}
 
 	switch r.Method {
 	case "POST":
@@ -221,6 +233,9 @@ func AdminLoreNavalRankHandler(w http.ResponseWriter, r *http.Request) {
 func AdminSPAAICommanderHandler(w http.ResponseWriter, r *http.Request) {
 	enableCasinoCORS(w)
 	if r.Method == "OPTIONS" {
+		return
+	}
+	if _, ok := requireHouseAdmin(w, r); !ok {
 		return
 	}
 

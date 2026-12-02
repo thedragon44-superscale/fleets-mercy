@@ -63,6 +63,7 @@ type Seat struct {
 	TotalStolen    int32
 	Kills          uint16
 	Losses         uint16
+	SeriesWins     uint16
 }
 
 type Unit struct {
@@ -214,7 +215,14 @@ type AsteroidNode struct {
 
 // SeatSpawnPoints returns the 4 corner bay coordinates for Corner Bases and fleet launches.
 func SeatSpawnPoints(arenaW, arenaH float64) [MaxSeats]Vec2 {
-	const margin = 175.0
+	return SeatSpawnPointsWithMargin(arenaW, arenaH, 175.0)
+}
+
+// SeatSpawnPointsWithMargin returns the 4 corner bay coordinates using a DB-configured inset margin.
+func SeatSpawnPointsWithMargin(arenaW, arenaH, margin float64) [MaxSeats]Vec2 {
+	if margin < 80.0 {
+		margin = 175.0
+	}
 	return [MaxSeats]Vec2{
 		{X: margin, Y: margin},                  // Seat 0: NW (Cyan)
 		{X: arenaW - margin, Y: margin},         // Seat 1: NE (Emerald)

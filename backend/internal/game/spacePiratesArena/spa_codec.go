@@ -28,6 +28,10 @@ type ServerStateSnapshot struct {
 	MaxActiveUnitsPerSeat uint16
 	MapID                 int
 	MatchTimeRemainingSec float32
+	HostSeatIndex         int8
+	RoundNumber           uint16
+	AllowInstantRematch   bool
+	CornerBaseMargin      float32
 	World                 *WorldState
 	Units                 map[string]*Unit
 	Projectiles           []*Projectile
@@ -328,6 +332,7 @@ func (c *Codec) EncodeServerState(snap ServerStateSnapshot) []byte {
 		SpacePiratesArena.SPASeatStateAddKills(b, s.Kills)
 		SpacePiratesArena.SPASeatStateAddLosses(b, s.Losses)
 		SpacePiratesArena.SPASeatStateAddAiCommanderId(b, int32(s.AICommanderID))
+		SpacePiratesArena.SPASeatStateAddSeriesWins(b, s.SeriesWins)
 		c.seatOffsets[i] = SpacePiratesArena.SPASeatStateEnd(b)
 	}
 
@@ -385,6 +390,10 @@ func (c *Codec) EncodeServerState(snap ServerStateSnapshot) []byte {
 	SpacePiratesArena.SPAServerStateAddEnvObjects(b, envObjsVec)
 	SpacePiratesArena.SPAServerStateAddMapId(b, int32(snap.MapID))
 	SpacePiratesArena.SPAServerStateAddMatchTimeRemainingSec(b, snap.MatchTimeRemainingSec)
+	SpacePiratesArena.SPAServerStateAddHostSeatIndex(b, snap.HostSeatIndex)
+	SpacePiratesArena.SPAServerStateAddRoundNumber(b, snap.RoundNumber)
+	SpacePiratesArena.SPAServerStateAddAllowInstantRematch(b, snap.AllowInstantRematch)
+	SpacePiratesArena.SPAServerStateAddCornerBaseMargin(b, snap.CornerBaseMargin)
 	root := SpacePiratesArena.SPAServerStateEnd(b)
 	b.Finish(root)
 
@@ -422,7 +431,8 @@ func DecodeClientAction(payload []byte) (DecodedClientAction, error) {
 			SpacePiratesArena.ClientActionTypeDeploySquad,
 			SpacePiratesArena.ClientActionTypeDeployBattalion,
 			SpacePiratesArena.ClientActionTypeResetMatch,
-			SpacePiratesArena.ClientActionTypeSetMap:
+			SpacePiratesArena.ClientActionTypeSetMap,
+			SpacePiratesArena.ClientActionTypeRematch:
 		default:
 			parseErr = fmt.Errorf("%w: %d", ErrUnknownClientAction, act)
 			return

@@ -345,8 +345,20 @@ func (rcv *SPASeatState) MutateAiCommanderId(n int32) bool {
 	return rcv._tab.MutateInt32Slot(56, n)
 }
 
+func (rcv *SPASeatState) SeriesWins() uint16 {
+	o := flatbuffers.UOffsetT(rcv._tab.Offset(58))
+	if o != 0 {
+		return rcv._tab.GetUint16(o + rcv._tab.Pos)
+	}
+	return 0
+}
+
+func (rcv *SPASeatState) MutateSeriesWins(n uint16) bool {
+	return rcv._tab.MutateUint16Slot(58, n)
+}
+
 func SPASeatStateStart(builder *flatbuffers.Builder) {
-	builder.StartObject(27)
+	builder.StartObject(28)
 }
 func SPASeatStateAddSeatIndex(builder *flatbuffers.Builder, seatIndex int8) {
 	builder.PrependInt8Slot(0, seatIndex, 0)
@@ -428,6 +440,9 @@ func SPASeatStateAddLosses(builder *flatbuffers.Builder, losses uint16) {
 }
 func SPASeatStateAddAiCommanderId(builder *flatbuffers.Builder, aiCommanderId int32) {
 	builder.PrependInt32Slot(26, aiCommanderId, 0)
+}
+func SPASeatStateAddSeriesWins(builder *flatbuffers.Builder, seriesWins uint16) {
+	builder.PrependUint16Slot(27, seriesWins, 0)
 }
 func SPASeatStateEnd(builder *flatbuffers.Builder) flatbuffers.UOffsetT {
 	return builder.EndObject()

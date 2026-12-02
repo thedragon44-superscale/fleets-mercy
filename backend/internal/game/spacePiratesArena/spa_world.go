@@ -233,6 +233,13 @@ func (w *WorldState) SpawnCryoCloud(ownerID string, seatIdx int8, pos Vec2, radi
 }
 
 func (w *WorldState) CryoSpeedMultiplier(pos Vec2, unitSeat int8) float64 {
+	return w.CryoSpeedMultiplierWithFloor(pos, unitSeat, 0.25)
+}
+
+func (w *WorldState) CryoSpeedMultiplierWithFloor(pos Vec2, unitSeat int8, minFloor float64) float64 {
+	if minFloor <= 0 || minFloor > 0.95 {
+		minFloor = 0.25
+	}
 	scale := 1.0
 	for _, cloud := range w.CryoClouds {
 		if cloud.SeatIndex == unitSeat {
@@ -245,8 +252,8 @@ func (w *WorldState) CryoSpeedMultiplier(pos Vec2, unitSeat int8) float64 {
 			}
 		}
 	}
-	if scale < 0.25 {
-		scale = 0.25
+	if scale < minFloor {
+		scale = minFloor
 	}
 	return scale
 }

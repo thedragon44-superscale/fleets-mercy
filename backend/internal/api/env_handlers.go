@@ -350,6 +350,9 @@ func MapEnvSpawnPoolHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method == "OPTIONS" {
 		return
 	}
+	if _, ok := requireHouseAdmin(w, r); !ok {
+		return
+	}
 
 	switch r.Method {
 	case "GET":
@@ -418,6 +421,9 @@ func UpdateMapFloatingSettingsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method != "POST" {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if _, ok := requireHouseAdmin(w, r); !ok {
 		return
 	}
 
