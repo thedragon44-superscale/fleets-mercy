@@ -524,11 +524,20 @@ func validateAndNormalizeAICommander(c *models.SPAAICommander) error {
 		"skirmish_seek": true, "raid_harvesters": true, "escort_harvesters": true, "assault_base": true,
 	}
 	cleanedSquads := make([]models.SPASquadComp, 0, len(c.Squads))
+	usedSquadIDs := make(map[int]bool, len(c.Squads))
 	for idx, sq := range c.Squads {
 		if len(sq.Units) < 2 || len(sq.Units) > 5 {
 			return fmt.Errorf("squad %d must contain between 2 and 5 ships", idx+1)
 		}
-		sq.ID = idx + 1
+		if sq.ID < 1 || sq.ID > 4 || usedSquadIDs[sq.ID] {
+			for candidate := 1; candidate <= 4; candidate++ {
+				if !usedSquadIDs[candidate] {
+					sq.ID = candidate
+					break
+				}
+			}
+		}
+		usedSquadIDs[sq.ID] = true
 		sq.Name = strings.TrimSpace(sq.Name)
 		if sq.Name == "" {
 			sq.Name = fmt.Sprintf("Squad %d", sq.ID)

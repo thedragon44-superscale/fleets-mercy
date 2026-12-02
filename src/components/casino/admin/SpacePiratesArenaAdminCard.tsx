@@ -1013,6 +1013,9 @@ export const SpacePiratesArenaAdminCard: React.FC<SpacePiratesArenaAdminCardProp
                   <SpacePiratesArenaLoreAIEditor
                     units={adminConfig.units}
                     squadCostMultiplier={adminConfig.ruleset.squadCostMultiplier}
+                    onChanged={() => {
+                      void onRefreshConfig();
+                    }}
                   />
                 )}
               </div>

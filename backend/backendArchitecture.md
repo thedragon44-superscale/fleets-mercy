@@ -23,3 +23,8 @@
 psql -h 127.0.0.1 -U gameadmin -d spacetactics
 
 (Password: tactics123)
+
+**Print Database**
+DATABASE_URL='postgres://gameadmin:tactics123@127.0.0.1:5432/spacetactics?sslmode=disable'   go run ./cmd/dump_db -pretty > ./cmd/dump_db/db_dump_output.sql
+
+

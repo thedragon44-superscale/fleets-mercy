@@ -165,7 +165,6 @@ func (r *ArenaRoom) decideAIDeploy(seatIdx int8, profile models.AIDeployProfile)
 						return
 					}
 				}
-				return
 			}
 		}
 	}
@@ -216,10 +215,21 @@ func (r *ArenaRoom) decideAIDeploy(seatIdx int8, profile models.AIDeployProfile)
 
 	switch profile.DeployTempo {
 	case "wave_hoarder":
-		// Hold capital until a full squad can be deployed; only fall back to single ships if no squads exist
+		// Hold capital until a full squad can be deployed; fall back to single ships if no squad can fit
 		if len(seat.Loadout.Squads) > 0 {
-			r.tryDeploySquadByProfile(seatIdx, profile, prefDoc, fallDoc, reserve)
-			return
+			if r.tryDeploySquadByProfile(seatIdx, profile, prefDoc, fallDoc, reserve) {
+				return
+			}
+			canFitAnySquad := false
+			for _, sq := range seat.Loadout.Squads {
+				if activeShips+len(sq.Units) <= maxShips {
+					canFitAnySquad = true
+					break
+				}
+			}
+			if canFitAnySquad {
+				return
+			}
 		}
 		if combatCls := r.pickAffordableCombatUnit(seatIdx, reserve); combatCls != "" {
 			r.deployIndividualUnitLocked(seatIdx, combatCls)

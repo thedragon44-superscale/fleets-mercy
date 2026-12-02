@@ -321,17 +321,21 @@ export const SpacePiratesArenaLoreAIEditor: React.FC<SpacePiratesArenaLoreAIEdit
 
     const validSquads = FORMATION_SQUAD_IDS.map((id) => squadsById[id])
       .filter((sq): sq is SPASquadComp => !!sq && sq.units.length >= 2)
-      .map((sq, idx) => ({
+      .map((sq) => ({
         ...sq,
-        id: idx + 1,
-        name: sq.name.trim() || `Squad ${idx + 1}`,
+        id: sq.id,
+        name: sq.name.trim() || `Squad ${sq.id}`,
       }));
 
-    const indivSet = new Set<string>([defaultHarvester]);
+    const indivSet = new Set<string>();
     for (const sq of validSquads) {
       for (const cls of sq.units) {
-        if (indivSet.size < 8) indivSet.add(cls);
+        indivSet.add(cls);
       }
+    }
+    const hasHarvester = Array.from(indivSet).some((cls) => units[cls]?.isHarvester);
+    if (!hasHarvester && defaultHarvester) {
+      indivSet.add(defaultHarvester);
     }
 
     setBusy(true);
@@ -685,15 +689,18 @@ export const SpacePiratesArenaLoreAIEditor: React.FC<SpacePiratesArenaLoreAIEdit
                 <span className="font-mono uppercase text-emerald-300">Min Harv</span>
                 <input
                   type="number"
-                  min="1"
+                  min="0"
                   max="8"
                   value={cmdProfile.minHarvesters}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    const n = Number(e.target.value);
+                    const nextMin = Number.isFinite(n) ? Math.min(8, Math.max(0, Math.floor(n))) : 0;
                     setCmdProfile((p) => ({
                       ...p,
-                      minHarvesters: Math.max(1, Math.floor(Number(e.target.value) || 1)),
-                    }))
-                  }
+                      minHarvesters: nextMin,
+                      maxHarvesters: Math.max(p.maxHarvesters, nextMin),
+                    }));
+                  }}
                   className={`${inputCls} w-16`}
                 />
               </label>
@@ -702,15 +709,17 @@ export const SpacePiratesArenaLoreAIEditor: React.FC<SpacePiratesArenaLoreAIEdit
                 <span className="font-mono uppercase text-emerald-300">Max Harv</span>
                 <input
                   type="number"
-                  min="1"
+                  min="0"
                   max="12"
                   value={cmdProfile.maxHarvesters}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    const n = Number(e.target.value);
+                    const nextMax = Number.isFinite(n) ? Math.min(12, Math.max(0, Math.floor(n))) : 0;
                     setCmdProfile((p) => ({
                       ...p,
-                      maxHarvesters: Math.max(1, Math.floor(Number(e.target.value) || 1)),
-                    }))
-                  }
+                      maxHarvesters: Math.max(p.minHarvesters, nextMax),
+                    }));
+                  }}
                   className={`${inputCls} w-16`}
                 />
               </label>
@@ -722,12 +731,13 @@ export const SpacePiratesArenaLoreAIEditor: React.FC<SpacePiratesArenaLoreAIEdit
                   min="0"
                   step="25"
                   value={cmdProfile.emergencyReserveDollars}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    const n = Number(e.target.value);
                     setCmdProfile((p) => ({
                       ...p,
-                      emergencyReserveDollars: Math.max(0, Math.floor(Number(e.target.value) || 0)),
-                    }))
-                  }
+                      emergencyReserveDollars: Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0,
+                    }));
+                  }}
                   className={`${inputCls} w-20 text-amber-300`}
                 />
               </label>
@@ -736,18 +746,18 @@ export const SpacePiratesArenaLoreAIEditor: React.FC<SpacePiratesArenaLoreAIEdit
                 <span className="font-mono uppercase text-slate-400">Base Def (%)</span>
                 <input
                   type="number"
-                  min="10"
+                  min="0"
                   max="100"
                   value={cmdProfile.baseDefenseTriggerPct}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    const n = Number(e.target.value);
                     setCmdProfile((p) => ({
                       ...p,
-                      baseDefenseTriggerPct: Math.min(
-                        100,
-                        Math.max(10, Math.floor(Number(e.target.value) || 70))
-                      ),
-                    }))
-                  }
+                      baseDefenseTriggerPct: Number.isFinite(n)
+                        ? Math.min(100, Math.max(0, Math.floor(n)))
+                        : 0,
+                    }));
+                  }}
                   className={`${inputCls} w-16`}
                 />
               </label>
@@ -756,18 +766,18 @@ export const SpacePiratesArenaLoreAIEditor: React.FC<SpacePiratesArenaLoreAIEdit
                 <span className="font-mono uppercase text-slate-400">Leader Supp (%)</span>
                 <input
                   type="number"
-                  min="20"
-                  max="95"
+                  min="0"
+                  max="100"
                   value={cmdProfile.leaderSuppressionPct}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    const n = Number(e.target.value);
                     setCmdProfile((p) => ({
                       ...p,
-                      leaderSuppressionPct: Math.min(
-                        95,
-                        Math.max(20, Math.floor(Number(e.target.value) || 70))
-                      ),
-                    }))
-                  }
+                      leaderSuppressionPct: Number.isFinite(n)
+                        ? Math.min(100, Math.max(0, Math.floor(n)))
+                        : 0,
+                    }));
+                  }}
                   className={`${inputCls} w-16`}
                 />
               </label>
@@ -776,16 +786,19 @@ export const SpacePiratesArenaLoreAIEditor: React.FC<SpacePiratesArenaLoreAIEdit
                 <span className="font-mono uppercase text-slate-400">Cadence (s)</span>
                 <input
                   type="number"
-                  min="0.4"
-                  max="10"
-                  step="0.2"
+                  min="0.25"
+                  max="15"
+                  step="0.25"
                   value={cmdProfile.decisionIntervalSec}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    const n = Number(e.target.value);
                     setCmdProfile((p) => ({
                       ...p,
-                      decisionIntervalSec: Math.max(0.4, Number(e.target.value) || 1.5),
-                    }))
-                  }
+                      decisionIntervalSec: Number.isFinite(n)
+                        ? Math.min(15, Math.max(0.25, n))
+                        : 2.0,
+                    }));
+                  }}
                   className={`${inputCls} w-16`}
                 />
               </label>

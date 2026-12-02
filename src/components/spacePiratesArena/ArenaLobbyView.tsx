@@ -405,7 +405,7 @@ export const ArenaLobbyView: React.FC<ArenaLobbyViewProps> = ({
                                             SeatKind.AI,
                                             Number(val) as AIDifficulty,
                                             seat.aiPresetKey,
-                                            0
+                                            seat.aiCommanderId
                                           )
                                         }
                                         accent="cyan"
